@@ -81,7 +81,7 @@ class _StubService:
             challenges=issued.challenges,
             challenges_fa=issued.challenges_fa,
             expires_at=issued.expires_at,
-            instructions=issued.instructions,
+            instructions_en=issued.instructions_en,
             instructions_fa=issued.instructions_fa,
         )
 
@@ -101,7 +101,14 @@ class _StubService:
                     verified=False,
                     threshold=0.40,
                     status=VideoVerificationStatus.LIVENESS_FAILED,
-                    errors=[ErrorDetail(code=exc.code, field="challenge_token", message=exc.message)],
+                    errors=[
+                        ErrorDetail(
+                            code=exc.code,
+                            field="challenge_token",
+                            message_en=exc.message_en,
+                            message_fa=exc.message_fa,
+                        )
+                    ],
                 )
         return VerifyVideoResponse(
             request_id=request_id,
@@ -177,6 +184,11 @@ def test_auth_and_security_headers(test_settings: Settings) -> None:
             files={"national_card_image": ("card.jpg", img_bytes, "image/jpeg")},
         )
         assert unauth.status_code == 401
+        unauth_json = unauth.json()
+        assert unauth_json["code"] == "UNAUTHORIZED"
+        assert "message" not in unauth_json
+        assert isinstance(unauth_json["message_en"], str) and unauth_json["message_en"].strip()
+        assert isinstance(unauth_json["message_fa"], str) and unauth_json["message_fa"].strip()
         assert unauth.headers["X-Content-Type-Options"] == "nosniff"
         assert unauth.headers["Cache-Control"] == "no-store"
 
@@ -224,8 +236,10 @@ def test_stateless_extract_face_video_and_complete_verify_flow(test_settings: Se
         chal_json = r_chal.json()
         chal_token = chal_json["challenge_token"]
         assert all(c in [a.value for a in ChallengeAction] for c in chal_json["challenges"])
+        assert "instructions" not in chal_json
         assert len(chal_json["challenges_fa"]) == len(chal_json["challenges"])
-        assert len(chal_json["instructions_fa"]) == len(chal_json["instructions"])
+        assert len(chal_json["instructions_fa"]) == len(chal_json["instructions_en"])
+        assert all(isinstance(item, str) and item.strip() for item in chal_json["instructions_en"])
         assert all(isinstance(item, str) and item.strip() for item in chal_json["challenges_fa"])
         assert all(isinstance(item, str) and item.strip() for item in chal_json["instructions_fa"])
 
@@ -252,8 +266,12 @@ def test_stateless_extract_face_video_and_complete_verify_flow(test_settings: Se
             data={"challenge_token": chal_token},
         )
         assert r_vid_replay.status_code == 200
-        assert r_vid_replay.json()["status"] == "LIVENESS_FAILED"
-        assert r_vid_replay.json()["errors"][0]["code"] == "CHALLENGE_REPLAYED"
+        replay_json = r_vid_replay.json()
+        assert replay_json["status"] == "LIVENESS_FAILED"
+        assert replay_json["errors"][0]["code"] == "CHALLENGE_REPLAYED"
+        assert "message" not in replay_json["errors"][0]
+        assert replay_json["errors"][0]["message_en"].strip()
+        assert replay_json["errors"][0]["message_fa"].strip()
 
         # 4. Complete verification accepts OCR fields directly from request
         r_verify = client.post(
@@ -300,9 +318,14 @@ def test_stateless_extract_face_video_and_complete_verify_flow(test_settings: Se
             },
         )
         assert r_verify_bad_id.status_code == 200
-        assert r_verify_bad_id.json()["overall_status"] == "REJECTED"
-        assert r_verify_bad_id.json()["verified"] is False
-        assert r_verify_bad_id.json()["ocr"]["national_id_valid"] is False
+        bad_id_json = r_verify_bad_id.json()
+        assert bad_id_json["overall_status"] == "REJECTED"
+        assert bad_id_json["verified"] is False
+        assert bad_id_json["ocr"]["national_id_valid"] is False
+        assert bad_id_json["errors"]
+        assert "message" not in bad_id_json["errors"][0]
+        assert bad_id_json["errors"][0]["message_en"].strip()
+        assert bad_id_json["errors"][0]["message_fa"].strip()
 
         # Omitting required OCR fields returns 422
         r_verify_missing = client.post(
@@ -329,7 +352,11 @@ def test_rate_limit_blocks_excess_requests(test_settings: Settings) -> None:
         assert client.post("/api/v1/national-id/liveness/challenge", headers=headers).status_code == 200
         limited = client.post("/api/v1/national-id/liveness/challenge", headers=headers)
         assert limited.status_code == 429
-        assert limited.json()["code"] == "RATE_LIMIT_EXCEEDED"
+        limited_json = limited.json()
+        assert limited_json["code"] == "RATE_LIMIT_EXCEEDED"
+        assert "message" not in limited_json
+        assert limited_json["message_en"].strip()
+        assert limited_json["message_fa"].strip()
 
 
 def test_debug_mode_autofills_swagger_headers_and_supports_bearer_auth(test_settings: Settings) -> None:
@@ -434,3 +461,49 @@ def test_runner_build_launch_spec_debug_and_no_debug() -> None:
 
     with pytest.raises(ValueError):
         build_launch_spec(debug=True, app_env="production", base_env={})
+
+
+def test_http_errors_return_bilingual_fields(test_settings: Settings) -> None:
+    tiny_limit_cfg = test_settings.model_copy(update={"max_image_bytes": 1024})
+    with _make_stub_client(tiny_limit_cfg) as client:
+        bad_key = client.post(
+            "/api/v1/national-id/liveness/challenge",
+            headers={"X-API-Key": "invalid-key"},
+        )
+        assert bad_key.status_code == 401
+        bad_key_json = bad_key.json()
+        assert bad_key_json["code"] == "UNAUTHORIZED"
+        assert "message" not in bad_key_json
+        assert bad_key_json["message_en"].strip() and bad_key_json["message_fa"].strip()
+
+        bad_bearer = client.post(
+            "/api/v1/national-id/liveness/challenge",
+            headers={"Authorization": "Bearer not-a-jwt"},
+        )
+        assert bad_bearer.status_code == 401
+        bad_bearer_json = bad_bearer.json()
+        assert bad_bearer_json["code"] == "UNAUTHORIZED"
+        assert "message" not in bad_bearer_json
+        assert bad_bearer_json["message_en"].strip() and bad_bearer_json["message_fa"].strip()
+
+        empty_upload = client.post(
+            "/api/v1/national-id/extract",
+            headers={"X-API-Key": "test-api-key"},
+            files={"national_card_image": ("empty.jpg", b"", "image/jpeg")},
+        )
+        assert empty_upload.status_code == 400
+        empty_json = empty_upload.json()
+        assert empty_json["code"] == "EMPTY_FILE"
+        assert "message" not in empty_json
+        assert empty_json["message_en"].strip() and empty_json["message_fa"].strip()
+
+        oversized_upload = client.post(
+            "/api/v1/national-id/extract",
+            headers={"X-API-Key": "test-api-key"},
+            files={"national_card_image": ("big.jpg", b"x" * 2048, "image/jpeg")},
+        )
+        assert oversized_upload.status_code == 413
+        big_json = oversized_upload.json()
+        assert big_json["code"] == "FILE_TOO_LARGE"
+        assert "message" not in big_json
+        assert big_json["message_en"].strip() and big_json["message_fa"].strip()

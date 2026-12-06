@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from id_verification.config import Settings
+from id_verification.core.messages import build_error_detail, get_bilingual_error
 from id_verification.pipelines.card.boundary import localize_and_dewarp_card
 from id_verification.pipelines.card.orientation import correct_card_orientation
 from id_verification.pipelines.face.detector import (
@@ -119,11 +120,7 @@ class FaceVerificationPipeline:
                 review_threshold=review_threshold,
                 status=FaceVerificationStatus.FACE_NOT_DETECTED,
                 errors=[
-                    ErrorDetail(
-                        code="CARD_PORTRAIT_NOT_DETECTED",
-                        field="national_card_image",
-                        message="Could not detect a usable portrait on the National ID card.",
-                    )
+                    build_error_detail("CARD_PORTRAIT_NOT_DETECTED", field="national_card_image")
                 ],
             )
 
@@ -141,6 +138,7 @@ class FaceVerificationPipeline:
                 status = FaceVerificationStatus.FACE_NOT_DETECTED
             else:
                 status = FaceVerificationStatus.LOW_QUALITY
+            _, default_en, default_fa = get_bilingual_error("LOW_QUALITY_SELFIE_GENERIC")
             return VerifyFaceResponse(
                 request_id=request_id,
                 verified=False,
@@ -154,7 +152,8 @@ class FaceVerificationPipeline:
                     ErrorDetail(
                         code=qa.failure_code or "LOW_QUALITY",
                         field="face_image",
-                        message=qa.failure_message or "Selfie quality is insufficient.",
+                        message_en=qa.failure_message_en or default_en,
+                        message_fa=qa.failure_message_fa or default_fa,
                     )
                 ],
             )
@@ -171,23 +170,11 @@ class FaceVerificationPipeline:
         elif score >= review_threshold:
             status = FaceVerificationStatus.INCONCLUSIVE
             verified = False
-            errors = [
-                ErrorDetail(
-                    code="FACE_MATCH_INCONCLUSIVE",
-                    field="face_image",
-                    message="Face similarity falls in the borderline manual-review range; submit a clearer front-lit selfie.",
-                )
-            ]
+            errors = [build_error_detail("FACE_MATCH_INCONCLUSIVE", field="face_image")]
         else:
             status = FaceVerificationStatus.NOT_MATCHED
             verified = False
-            errors = [
-                ErrorDetail(
-                    code="FACE_MISMATCH",
-                    field="face_image",
-                    message="Submitted selfie does not match the National ID card portrait.",
-                )
-            ]
+            errors = [build_error_detail("FACE_MISMATCH", field="face_image")]
 
         return VerifyFaceResponse(
             request_id=request_id,

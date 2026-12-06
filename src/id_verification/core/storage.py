@@ -67,18 +67,19 @@ async def read_upload_bounded(upload: UploadFile, max_bytes: int, field_name: st
             break
         total += len(chunk)
         if total > max_bytes:
-            raise InvalidFileError(
-                code="FILE_TOO_LARGE",
-                message=f"Uploaded '{field_name}' exceeds maximum size of {max_bytes // (1024 * 1024)} MB.",
+            raise InvalidFileError.from_template(
+                "FILE_TOO_LARGE_UPLOAD",
                 status_code=413,
+                field_name=field_name,
+                max_mb=max_bytes // (1024 * 1024),
             )
         chunks.append(chunk)
     data = b"".join(chunks)
     if not data:
-        raise InvalidFileError(
-            code="EMPTY_FILE",
-            message=f"Uploaded '{field_name}' is empty.",
+        raise InvalidFileError.from_template(
+            "EMPTY_FILE",
             status_code=400,
+            field_name=field_name,
         )
     return data
 
@@ -90,18 +91,20 @@ def decode_and_validate_image(
 ) -> np.ndarray:
     """Validate image magic bytes, guard against pixel bombs, strip metadata, return BGR ndarray."""
     if len(raw_bytes) > settings.max_image_bytes:
-        raise InvalidFileError(
-            code="FILE_TOO_LARGE",
-            message=f"Image '{field_name}' exceeds maximum allowed size.",
+        raise InvalidFileError.from_template(
+            "FILE_TOO_LARGE_IMAGE",
             status_code=413,
+            field_name=field_name,
         )
 
     mime = _detect_mime(raw_bytes[:512])
     if mime not in _ALLOWED_IMAGE_MIMES:
-        raise InvalidFileError(
-            code="UNSUPPORTED_IMAGE_FORMAT",
-            message=f"Image '{field_name}' must be a valid JPEG or PNG file (detected: {mime or 'unknown'}).",
+        raise InvalidFileError.from_template(
+            "UNSUPPORTED_IMAGE_FORMAT",
             status_code=415,
+            field_name=field_name,
+            mime_en=mime or "unknown",
+            mime_fa=mime or "نامشخص",
         )
 
     Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
@@ -114,23 +117,23 @@ def decode_and_validate_image(
                 img = img.convert("RGB")
             rgb = np.asarray(img, dtype=np.uint8)
     except Image.DecompressionBombError as exc:
-        raise InvalidFileError(
-            code="IMAGE_RESOLUTION_TOO_LARGE",
-            message=f"Image '{field_name}' exceeds maximum pixel count.",
+        raise InvalidFileError.from_template(
+            "IMAGE_RESOLUTION_TOO_LARGE",
             status_code=400,
+            field_name=field_name,
         ) from exc
     except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise InvalidFileError(
-            code="MALFORMED_IMAGE",
-            message=f"Image '{field_name}' is corrupted or cannot be decoded.",
+        raise InvalidFileError.from_template(
+            "MALFORMED_IMAGE",
             status_code=400,
+            field_name=field_name,
         ) from exc
 
     if rgb.ndim != 3 or rgb.shape[0] < 64 or rgb.shape[1] < 64:
-        raise InvalidFileError(
-            code="IMAGE_TOO_SMALL",
-            message=f"Image '{field_name}' resolution is too small for reliable analysis.",
+        raise InvalidFileError.from_template(
+            "IMAGE_TOO_SMALL",
             status_code=400,
+            field_name=field_name,
         )
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
@@ -149,18 +152,19 @@ class TempStorageManager:
     def managed_video_file(self, raw_bytes: bytes, settings: Settings) -> Iterator[tuple[Path, ValidatedVideoMetadata]]:
         """Validate video magic bytes/container, write to isolated temp file, and securely delete afterwards."""
         if len(raw_bytes) > settings.max_video_bytes:
-            raise InvalidFileError(
-                code="FILE_TOO_LARGE",
-                message=f"Video exceeds maximum allowed size of {settings.max_video_bytes // (1024 * 1024)} MB.",
+            raise InvalidFileError.from_template(
+                "FILE_TOO_LARGE_VIDEO",
                 status_code=413,
+                max_mb=settings.max_video_bytes // (1024 * 1024),
             )
 
         mime = _detect_mime(raw_bytes[:4096])
         if mime not in _ALLOWED_VIDEO_MIMES:
-            raise InvalidFileError(
-                code="UNSUPPORTED_VIDEO_FORMAT",
-                message=f"Video must be MP4, MOV, or WebM (detected: {mime or 'unknown'}).",
+            raise InvalidFileError.from_template(
+                "UNSUPPORTED_VIDEO_FORMAT",
                 status_code=415,
+                mime_en=mime or "unknown",
+                mime_fa=mime or "نامشخص",
             )
 
         ext = _MIME_TO_EXT.get(mime, ".mp4")
@@ -184,11 +188,7 @@ class TempStorageManager:
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             cap.release()
-            raise InvalidFileError(
-                code="MALFORMED_VIDEO",
-                message="Uploaded video container cannot be opened or decoded.",
-                status_code=400,
-            )
+            raise InvalidFileError.from_template("MALFORMED_VIDEO_CONTAINER", status_code=400)
         try:
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -199,24 +199,22 @@ class TempStorageManager:
             cap.release()
 
         if not ok or first_frame is None or width < 160 or height < 160 or fps <= 0 or frame_count <= 0:
-            raise InvalidFileError(
-                code="MALFORMED_VIDEO",
-                message="Video has invalid streams, unsupported codec, or insufficient resolution.",
-                status_code=400,
-            )
+            raise InvalidFileError.from_template("MALFORMED_VIDEO_STREAM", status_code=400)
 
         duration = frame_count / fps
         if duration < settings.min_video_duration_seconds:
-            raise InvalidFileError(
-                code="VIDEO_TOO_SHORT",
-                message=f"Video duration ({duration:.1f}s) is below minimum {settings.min_video_duration_seconds:.1f}s.",
+            raise InvalidFileError.from_template(
+                "VIDEO_TOO_SHORT",
                 status_code=400,
+                duration=duration,
+                min_seconds=settings.min_video_duration_seconds,
             )
         if duration > settings.max_video_duration_seconds:
-            raise InvalidFileError(
-                code="VIDEO_TOO_LONG",
-                message=f"Video duration ({duration:.1f}s) exceeds maximum {settings.max_video_duration_seconds:.1f}s.",
+            raise InvalidFileError.from_template(
+                "VIDEO_TOO_LONG",
                 status_code=400,
+                duration=duration,
+                max_seconds=settings.max_video_duration_seconds,
             )
 
         return ValidatedVideoMetadata(

@@ -20,6 +20,7 @@ All `/api/v1/national-id/*` endpoints require either:
   - `national_id_valid` (Mod-11 checksum boolean)
   - `portrait_detected` (bool)
   - `extraction_status`: `SUCCESS | PARTIAL | MANUAL_REVIEW | FAILED`
+  - `errors`: list of `{ code, message_en, message_fa, field }` objects
 
 ---
 
@@ -39,7 +40,7 @@ All `/api/v1/national-id/*` endpoints require either:
 ## 3. Issue Unpredictable Active Liveness Challenge
 `POST /api/v1/national-id/liveness/challenge?num_actions=2`
 
-- **Outputs:** Single-use signed `challenge_token`, randomized `challenges` (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`), Persian action labels `challenges_fa`, `expires_at`, English `instructions`, and Persian `instructions_fa`.
+- **Outputs:** Single-use signed `challenge_token`, randomized `challenges` (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`), Persian action labels `challenges_fa`, `expires_at`, English `instructions_en`, and Persian `instructions_fa`.
 
 ---
 
@@ -71,7 +72,22 @@ All `/api/v1/national-id/*` endpoints require either:
   - `birth_date` (form field, required — normalized & validated as Jalali date)
   - `card_type` (form field, optional — `new_smart | old_paper | unknown`)
   - `challenge_token` (form field, optional unless `LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`)
-- **Outputs:** Consolidated `ocr` (validated from request data), `face_verification`, `video_verification`, `overall_status` (`VERIFIED | REJECTED | MANUAL_REVIEW`), `verified`, `manual_review_required`, `errors`.
+- **Outputs:** Consolidated `ocr` (validated from request data), `face_verification`, `video_verification`, `overall_status` (`VERIFIED | REJECTED | MANUAL_REVIEW`), `verified`, `manual_review_required`, `errors` (`{ code, message_en, message_fa, field }`).
+
+---
+
+## Error Responses
+
+All domain HTTP exceptions (`400`, `401`, `413`, `415`, `429`) and `errors[]` entries return both English and Persian messages:
+
+```json
+{
+  "code": "RATE_LIMIT_EXCEEDED",
+  "message_en": "Rate limit exceeded. Retry after 60 seconds.",
+  "message_fa": "تعداد درخواست‌ها از حد مجاز فراتر رفته است. لطفاً پس از 60 ثانیه دوباره تلاش کنید.",
+  "field": null
+}
+```
 
 ---
 

@@ -9,6 +9,7 @@ import numpy as np
 
 from id_verification.config import Settings
 from id_verification.core.exceptions import ChallengeError
+from id_verification.core.messages import build_error_detail, get_challenge_failure_fa
 from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import ValidatedVideoMetadata
 from id_verification.pipelines.face.detector import (
@@ -92,13 +93,7 @@ class VideoVerificationPipeline:
                 verified=False,
                 threshold=threshold,
                 status=VideoVerificationStatus.LIVENESS_FAILED,
-                errors=[
-                    ErrorDetail(
-                        code="CHALLENGE_TOKEN_REQUIRED",
-                        field="challenge_token",
-                        message="Active liveness challenge token is required by server policy.",
-                    )
-                ],
+                errors=[build_error_detail("CHALLENGE_TOKEN_REQUIRED", field="challenge_token")],
             )
         if challenge_token:
             try:
@@ -109,7 +104,14 @@ class VideoVerificationPipeline:
                     verified=False,
                     threshold=threshold,
                     status=VideoVerificationStatus.LIVENESS_FAILED,
-                    errors=[ErrorDetail(code=exc.code, field="challenge_token", message=exc.message)],
+                    errors=[
+                        ErrorDetail(
+                            code=exc.code,
+                            field="challenge_token",
+                            message_en=exc.message_en,
+                            message_fa=exc.message_fa,
+                        )
+                    ],
                 )
 
         if portrait is None:
@@ -119,11 +121,7 @@ class VideoVerificationPipeline:
                 threshold=threshold,
                 status=VideoVerificationStatus.FACE_NOT_DETECTED,
                 errors=[
-                    ErrorDetail(
-                        code="CARD_PORTRAIT_NOT_DETECTED",
-                        field="national_card_image",
-                        message="Could not detect a usable portrait on the National ID card.",
-                    )
+                    build_error_detail("CARD_PORTRAIT_NOT_DETECTED", field="national_card_image")
                 ],
             )
 
@@ -134,13 +132,7 @@ class VideoVerificationPipeline:
                 verified=False,
                 threshold=threshold,
                 status=VideoVerificationStatus.VIDEO_QUALITY_INSUFFICIENT,
-                errors=[
-                    ErrorDetail(
-                        code="VIDEO_TOO_FEW_FRAMES",
-                        field="face_video",
-                        message="Could not decode enough frames from the uploaded video.",
-                    )
-                ],
+                errors=[build_error_detail("VIDEO_TOO_FEW_FRAMES", field="face_video")],
             )
 
         # Detect faces across sampled frames
@@ -192,13 +184,7 @@ class VideoVerificationPipeline:
                 ),
                 video_quality=video_quality,
                 status=VideoVerificationStatus.MULTIPLE_FACES_DETECTED,
-                errors=[
-                    ErrorDetail(
-                        code="MULTIPLE_FACES_DETECTED",
-                        field="face_video",
-                        message="Multiple faces detected in video; ensure only one person is visible.",
-                    )
-                ],
+                errors=[build_error_detail("VIDEO_MULTIPLE_FACES_DETECTED", field="face_video")],
             )
 
         min_valid_frames = max(3, int(0.35 * len(frames)))
@@ -209,13 +195,7 @@ class VideoVerificationPipeline:
                 threshold=threshold,
                 video_quality=video_quality,
                 status=VideoVerificationStatus.FACE_NOT_DETECTED,
-                errors=[
-                    ErrorDetail(
-                        code="FACE_NOT_DETECTED",
-                        field="face_video",
-                        message="Face could not be reliably detected across enough video frames.",
-                    )
-                ],
+                errors=[build_error_detail("VIDEO_FACE_NOT_DETECTED", field="face_video")],
             )
 
         # Video quality gate
@@ -232,13 +212,7 @@ class VideoVerificationPipeline:
                 threshold=threshold,
                 video_quality=video_quality,
                 status=VideoVerificationStatus.VIDEO_QUALITY_INSUFFICIENT,
-                errors=[
-                    ErrorDetail(
-                        code="VIDEO_QUALITY_INSUFFICIENT",
-                        field="face_video",
-                        message="Video quality is too blurry, dark, overexposed, or distant for verification.",
-                    )
-                ],
+                errors=[build_error_detail("VIDEO_QUALITY_INSUFFICIENT", field="face_video")],
             )
 
         # Temporal forensics (catches static photo videos, 2D planar panning, screen moire)
@@ -304,52 +278,30 @@ class VideoVerificationPipeline:
 
         # Combine liveness checks strictly (must pass temporal, passive, tracking, AND active if present)
         liveness_failed_reasons: list[ErrorDetail] = []
-        if temporal.static_frame_detected:
-            liveness_failed_reasons.append(
-                ErrorDetail(
-                    code="STATIC_IMAGE_DETECTED",
-                    field="face_video",
-                    message="Video appears static with insufficient natural facial movement.",
-                )
-            )
-        if temporal.planar_2d_motion_suspected:
-            liveness_failed_reasons.append(
-                ErrorDetail(
-                    code="PLANAR_SPOOF_SUSPECTED",
-                    field="face_video",
-                    message="Detected flat 2D movement without natural 3D facial perspective changes.",
-                )
-            )
-        if temporal.screen_replay_suspected:
-            liveness_failed_reasons.append(
-                ErrorDetail(
-                    code="SCREEN_REPLAY_SUSPECTED",
-                    field="face_video",
-                    message="Screen moire or replay artifacts detected in video.",
-                )
-            )
-        if passive_spoof_detected:
-            liveness_failed_reasons.append(
-                ErrorDetail(
-                    code="PASSIVE_LIVENESS_FAILED",
-                    field="face_video",
-                    message="Passive anti-spoofing check did not confirm a live face.",
-                )
-            )
+        for triggered, template_key in (
+            (temporal.static_frame_detected, "STATIC_IMAGE_DETECTED"),
+            (temporal.planar_2d_motion_suspected, "PLANAR_SPOOF_SUSPECTED"),
+            (temporal.screen_replay_suspected, "SCREEN_REPLAY_SUSPECTED"),
+            (passive_spoof_detected, "PASSIVE_LIVENESS_FAILED"),
+        ):
+            if triggered:
+                liveness_failed_reasons.append(build_error_detail(template_key, field="face_video"))
         if not emb_consistent:
             liveness_failed_reasons.append(
-                ErrorDetail(
-                    code="FACE_TRACKING_INCONSISTENT",
+                build_error_detail(
+                    "FACE_TRACKING_INCONSISTENT",
                     field="face_video",
-                    message=f"Face identity changed or became unstable during video (consistency={mean_intra_sim:.2f}).",
+                    consistency=mean_intra_sim,
                 )
             )
         if challenge_verified is False:
+            failures_fa = [get_challenge_failure_fa(code) for code in challenge_failures]
             liveness_failed_reasons.append(
-                ErrorDetail(
-                    code="ACTIVE_CHALLENGE_FAILED",
+                build_error_detail(
+                    "ACTIVE_CHALLENGE_FAILED",
                     field="face_video",
-                    message=f"Requested liveness actions were not completed ({', '.join(challenge_failures)}).",
+                    failures_en=", ".join(challenge_failures),
+                    failures_fa="، ".join(failures_fa),
                 )
             )
 
@@ -384,13 +336,7 @@ class VideoVerificationPipeline:
                 spoof_signals=spoof_signals,
                 video_quality=video_quality,
                 status=VideoVerificationStatus.INCONCLUSIVE,
-                errors=[
-                    ErrorDetail(
-                        code="TRACKING_INCONCLUSIVE",
-                        field="face_video",
-                        message="Could not maintain continuous face tracking across the video.",
-                    )
-                ],
+                errors=[build_error_detail("TRACKING_INCONCLUSIVE", field="face_video")],
             )
 
         if match_score >= threshold:
@@ -400,23 +346,11 @@ class VideoVerificationPipeline:
         elif match_score >= review_threshold:
             status = VideoVerificationStatus.INCONCLUSIVE
             verified = False
-            errors = [
-                ErrorDetail(
-                    code="VIDEO_FACE_MATCH_INCONCLUSIVE",
-                    field="face_video",
-                    message="Video face match falls in the manual review band.",
-                )
-            ]
+            errors = [build_error_detail("VIDEO_FACE_MATCH_INCONCLUSIVE", field="face_video")]
         else:
             status = VideoVerificationStatus.NOT_MATCHED
             verified = False
-            errors = [
-                ErrorDetail(
-                    code="VIDEO_FACE_MISMATCH",
-                    field="face_video",
-                    message="Person in the video does not match the National ID card portrait.",
-                )
-            ]
+            errors = [build_error_detail("VIDEO_FACE_MISMATCH", field="face_video")]
 
         return VerifyVideoResponse(
             request_id=request_id,

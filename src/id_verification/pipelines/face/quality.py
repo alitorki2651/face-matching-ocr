@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from id_verification.core.messages import get_bilingual_error
 from id_verification.pipelines.face.detector import DetectedFace
 from id_verification.schemas.face import FaceQualityMetrics
 
@@ -16,7 +17,19 @@ class QualityAssessment:
     passed: bool
     metrics: FaceQualityMetrics
     failure_code: str | None = None
-    failure_message: str | None = None
+    failure_message_en: str | None = None
+    failure_message_fa: str | None = None
+
+
+def _failed_quality(template_key: str, metrics: FaceQualityMetrics) -> QualityAssessment:
+    code, msg_en, msg_fa = get_bilingual_error(template_key)
+    return QualityAssessment(
+        passed=False,
+        metrics=metrics,
+        failure_code=code,
+        failure_message_en=msg_en,
+        failure_message_fa=msg_fa,
+    )
 
 
 def assess_face_quality(
@@ -31,25 +44,18 @@ def assess_face_quality(
     """Verify face presence, uniqueness, resolution, sharpness, and lighting."""
     count = len(detections)
     if count == 0:
-        return QualityAssessment(
-            passed=False,
-            metrics=FaceQualityMetrics(face_count=0),
-            failure_code="FACE_NOT_DETECTED",
-            failure_message="No usable human face detected in the image.",
-        )
+        return _failed_quality("FACE_NOT_DETECTED", FaceQualityMetrics(face_count=0))
 
     if require_single_face and count > 1:
         primary = detections[0]
-        return QualityAssessment(
-            passed=False,
-            metrics=FaceQualityMetrics(
+        return _failed_quality(
+            "MULTIPLE_FACES_DETECTED",
+            FaceQualityMetrics(
                 face_count=count,
                 face_width_px=primary.width,
                 face_height_px=primary.height,
                 detection_confidence=primary.score,
             ),
-            failure_code="MULTIPLE_FACES_DETECTED",
-            failure_message="Multiple faces detected; submit an image showing only one person.",
         )
 
     face = detections[0]
@@ -61,16 +67,14 @@ def assess_face_quality(
 
     crop = image_bgr[y1:y2, x1:x2]
     if crop.size == 0 or face.width < min_size_px or face.height < min_size_px:
-        return QualityAssessment(
-            passed=False,
-            metrics=FaceQualityMetrics(
+        return _failed_quality(
+            "LOW_QUALITY_FACE_TOO_SMALL",
+            FaceQualityMetrics(
                 face_count=count,
                 face_width_px=face.width,
                 face_height_px=face.height,
                 detection_confidence=face.score,
             ),
-            failure_code="LOW_QUALITY_FACE_TOO_SMALL",
-            failure_message="Detected face is too small or far from the camera.",
         )
 
     # Check if face is severely clipped at image borders
@@ -95,28 +99,13 @@ def assess_face_quality(
     )
 
     if margin_clip:
-        return QualityAssessment(
-            passed=False,
-            metrics=metrics,
-            failure_code="LOW_QUALITY_FACE_CLIPPED",
-            failure_message="Face is partially outside the frame; center your face cleanly.",
-        )
+        return _failed_quality("LOW_QUALITY_FACE_CLIPPED", metrics)
 
     if blur_var < min_laplacian_var:
-        return QualityAssessment(
-            passed=False,
-            metrics=metrics,
-            failure_code="LOW_QUALITY_BLURRY",
-            failure_message="Face image is too blurry; hold the camera steady.",
-        )
+        return _failed_quality("LOW_QUALITY_BLURRY", metrics)
 
     if mean_brightness < min_brightness or mean_brightness > max_brightness:
-        return QualityAssessment(
-            passed=False,
-            metrics=metrics,
-            failure_code="LOW_QUALITY_LIGHTING",
-            failure_message="Face lighting is too dark or overexposed; use even front lighting.",
-        )
+        return _failed_quality("LOW_QUALITY_LIGHTING", metrics)
 
     return QualityAssessment(passed=True, metrics=metrics)
 

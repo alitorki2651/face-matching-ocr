@@ -106,6 +106,8 @@ def test_build_validated_extract_response_for_request_ocr_data() -> None:
     assert bad_id.national_id_valid is False
     assert bad_id.extraction_status == ExtractionStatus.MANUAL_REVIEW
     assert [e.code for e in bad_id.errors] == ["INVALID_NATIONAL_ID"]
+    assert bad_id.errors[0].message_en.strip()
+    assert bad_id.errors[0].message_fa.strip()
 
     missing_many = build_validated_extract_response(
         request_id="req-missing",
@@ -121,3 +123,5 @@ def test_build_validated_extract_response_for_request_ocr_data() -> None:
         emit_unknown_card_error=False,
     )
     assert missing_many.extraction_status == ExtractionStatus.FAILED
+    assert len(missing_many.errors) == 3
+    assert all(e.message_en.strip() and e.message_fa.strip() for e in missing_many.errors)

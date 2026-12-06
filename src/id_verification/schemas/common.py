@@ -54,6 +54,7 @@ class ChallengeAction(str, Enum):
 
 class ErrorDetail(BaseModel):
     code: str = Field(..., description="Machine-readable error code.")
-    message: str = Field(..., description="Actionable error description.")
+    message_en: str = Field(..., description="Actionable English error description.")
+    message_fa: str = Field(..., description="Actionable Persian error description.")
     field: str | None = Field(default=None, description="Optional affected field or input.")
 

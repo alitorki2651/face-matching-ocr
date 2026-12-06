@@ -160,7 +160,7 @@ class VerificationService:
             challenges=issued.challenges,
             challenges_fa=issued.challenges_fa,
             expires_at=issued.expires_at,
-            instructions=issued.instructions,
+            instructions_en=issued.instructions_en,
             instructions_fa=issued.instructions_fa,
         )
 

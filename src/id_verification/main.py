@@ -146,7 +146,12 @@ def create_app(
             headers["Retry-After"] = str(exc.details["retry_after_seconds"])
         return JSONResponse(
             status_code=exc.status_code,
-            content={"code": exc.code, "message": exc.message, "field": exc.field},
+            content={
+                "code": exc.code,
+                "message_en": exc.message_en,
+                "message_fa": exc.message_fa,
+                "field": exc.field,
+            },
             headers=headers,
         )
 

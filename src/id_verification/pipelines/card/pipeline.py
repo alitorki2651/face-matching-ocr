@@ -7,6 +7,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from id_verification.config import Settings
+from id_verification.core.messages import (
+    BIRTH_DATE_REASONS_FA,
+    NATIONAL_ID_REASONS_FA,
+    build_error_detail,
+)
 from id_verification.pipelines.card.boundary import localize_and_dewarp_card
 from id_verification.pipelines.card.classifier import (
     classify_card_visual,
@@ -99,33 +104,27 @@ def build_validated_extract_response(
     )
 
     if emit_unknown_card_error and card_type == CardType.UNKNOWN:
-        errors.append(
-            ErrorDetail(
-                code="CARD_FORMAT_UNKNOWN",
-                message="Could not reliably classify card as old or new Iranian National ID format.",
-            )
-        )
+        errors.append(build_error_detail("CARD_FORMAT_UNKNOWN"))
     if not portrait_detected:
-        errors.append(
-            ErrorDetail(
-                code="CARD_PORTRAIT_NOT_DETECTED",
-                message="Portrait photo could not be reliably detected on the National ID card.",
-            )
-        )
+        errors.append(build_error_detail("CARD_OCR_PORTRAIT_NOT_DETECTED"))
     if not nid_res.is_valid:
+        nid_reason = nid_res.reason or "CHECKSUM_MISMATCH"
         errors.append(
-            ErrorDetail(
-                code="INVALID_NATIONAL_ID",
+            build_error_detail(
+                "INVALID_NATIONAL_ID",
                 field="national_id",
-                message=f"National ID failed validation ({nid_res.reason or 'CHECKSUM_MISMATCH'}).",
+                reason_en=nid_reason,
+                reason_fa=NATIONAL_ID_REASONS_FA.get(nid_reason, "کد ملی نامعتبر است"),
             )
         )
     if not dob_res.is_valid:
+        dob_reason = dob_res.reason or "UNPARSEABLE"
         errors.append(
-            ErrorDetail(
-                code="INVALID_BIRTH_DATE",
+            build_error_detail(
+                "INVALID_BIRTH_DATE",
                 field="birth_date",
-                message=f"Birth date could not be validated ({dob_res.reason or 'UNPARSEABLE'}).",
+                reason_en=dob_reason,
+                reason_fa=BIRTH_DATE_REASONS_FA.get(dob_reason, "تاریخ تولد نامعتبر است"),
             )
         )
 
@@ -141,20 +140,16 @@ def build_validated_extract_response(
     for fname, (val, c_val) in required_map.items():
         if not val:
             missing_count += 1
-            errors.append(
-                ErrorDetail(
-                    code="MISSING_FIELD",
-                    field=fname,
-                    message=f"Required field '{fname}' could not be read from card.",
-                )
-            )
+            errors.append(build_error_detail("MISSING_FIELD", field=fname, field_name=fname))
         elif min_confidence is not None and c_val < min_confidence:
             low_conf_count += 1
             errors.append(
-                ErrorDetail(
-                    code="LOW_OCR_CONFIDENCE",
+                build_error_detail(
+                    "LOW_OCR_CONFIDENCE",
                     field=fname,
-                    message=f"OCR confidence for '{fname}' ({c_val:.2f}) is below threshold ({min_confidence:.2f}).",
+                    field_name=fname,
+                    confidence=c_val,
+                    threshold=min_confidence,
                 )
             )
 

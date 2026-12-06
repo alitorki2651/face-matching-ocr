@@ -31,8 +31,10 @@ def test_api_credentials_api_key_and_jwt(test_settings: Settings) -> None:
     client = verify_api_credentials("test-api-key", None, test_settings)
     assert client.startswith("apikey:")
 
-    with pytest.raises(AuthenticationError):
+    with pytest.raises(AuthenticationError) as bad_key_exc:
         verify_api_credentials("wrong-key", None, test_settings)
+    assert bad_key_exc.value.message_en.strip()
+    assert bad_key_exc.value.message_fa.strip()
 
     bearer = jwt.encode(
         {"sub": "mobile-backend", "exp": datetime.now(timezone.utc) + timedelta(minutes=5)},
@@ -42,8 +44,10 @@ def test_api_credentials_api_key_and_jwt(test_settings: Settings) -> None:
     jwt_client = verify_api_credentials(None, f"Bearer {bearer}", test_settings)
     assert jwt_client.startswith("jwt:")
 
-    with pytest.raises(AuthenticationError):
+    with pytest.raises(AuthenticationError) as missing_exc:
         verify_api_credentials(None, None, test_settings)
+    assert missing_exc.value.message_en.strip()
+    assert missing_exc.value.message_fa.strip()
 
 
 def test_challenge_token_unpredictable_and_single_use(test_settings: Settings) -> None:
@@ -52,8 +56,9 @@ def test_challenge_token_unpredictable_and_single_use(test_settings: Settings) -
     issued = mgr.issue(num_actions=2)
     assert len(issued.challenges) == 2
     assert len(issued.challenges_fa) == 2
-    assert len(issued.instructions) == 2
+    assert len(issued.instructions_en) == 2
     assert len(issued.instructions_fa) == 2
+    assert all(isinstance(en, str) and en.strip() for en in issued.instructions_en)
     assert all(isinstance(fa, str) and fa.strip() for fa in issued.challenges_fa)
     assert all(isinstance(fa, str) and fa.strip() for fa in issued.instructions_fa)
 
@@ -62,8 +67,11 @@ def test_challenge_token_unpredictable_and_single_use(test_settings: Settings) -
 
     consumed_actions = mgr.consume(issued.challenge_token)
     assert consumed_actions == issued.challenges
-    with pytest.raises(ChallengeError):
+    with pytest.raises(ChallengeError) as replay_exc:
         mgr.consume(issued.challenge_token)
+    assert replay_exc.value.code == "CHALLENGE_REPLAYED"
+    assert replay_exc.value.message_en.strip()
+    assert replay_exc.value.message_fa.strip()
 
 
 def test_rate_limiter_enforces_limit() -> None:
@@ -71,8 +79,10 @@ def test_rate_limiter_enforces_limit() -> None:
     rl.check("client-1")
     rl.check("client-1")
     rl.check("client-1")
-    with pytest.raises(RateLimitExceededError):
+    with pytest.raises(RateLimitExceededError) as rl_exc:
         rl.check("client-1")
+    assert rl_exc.value.message_en.strip()
+    assert rl_exc.value.message_fa.strip()
 
 
 def test_logging_redacts_pii_and_biometrics() -> None:
@@ -95,6 +105,8 @@ def test_magic_byte_validation_and_temp_video_deletion(test_settings: Settings) 
     with pytest.raises(InvalidFileError) as exc_info:
         decode_and_validate_image(b"#!/bin/sh\necho pwned\n", test_settings, "national_card_image")
     assert exc_info.value.code == "UNSUPPORTED_IMAGE_FORMAT"
+    assert exc_info.value.message_en.strip()
+    assert exc_info.value.message_fa.strip()
 
     # Valid JPEG passes
     valid_img = np.full((128, 128, 3), 180, dtype=np.uint8)
@@ -119,3 +131,5 @@ def test_magic_byte_validation_and_temp_video_deletion(test_settings: Settings) 
     with pytest.raises(InvalidFileError) as v_exc, storage.managed_video_file(short_bytes, test_settings):
         pass
     assert v_exc.value.code == "VIDEO_TOO_SHORT"
+    assert v_exc.value.message_en.strip()
+    assert v_exc.value.message_fa.strip()

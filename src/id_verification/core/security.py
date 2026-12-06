@@ -16,7 +16,7 @@ from id_verification.config import Settings
 from id_verification.core.exceptions import AuthenticationError, ChallengeError
 from id_verification.schemas.common import ChallengeAction
 
-_CHALLENGE_INSTRUCTIONS: dict[ChallengeAction, str] = {
+_CHALLENGE_INSTRUCTIONS_EN: dict[ChallengeAction, str] = {
     ChallengeAction.BLINK: "Blink both eyes naturally once.",
     ChallengeAction.TURN_LEFT: "Slowly turn your head to the left.",
     ChallengeAction.TURN_RIGHT: "Slowly turn your head to the right.",
@@ -49,7 +49,7 @@ class IssuedChallenge:
     challenges: list[ChallengeAction]
     challenges_fa: list[str]
     expires_at: datetime
-    instructions: list[str]
+    instructions_en: list[str]
     instructions_fa: list[str]
     nonce: str
 
@@ -70,7 +70,7 @@ class ChallengeReplayGuard:
                 del self._used_nonces[k]
 
             if nonce in self._used_nonces:
-                raise ChallengeError("CHALLENGE_REPLAYED", "Challenge token has already been used.")
+                raise ChallengeError.from_template("CHALLENGE_REPLAYED")
             self._used_nonces[nonce] = now + max(1, ttl_seconds)
 
 
@@ -85,12 +85,12 @@ def verify_api_credentials(
             if hmac.compare_digest(api_key, allowed):
                 digest = hashlib.sha256(allowed.encode("utf-8")).hexdigest()[:12]
                 return f"apikey:{digest}"
-        raise AuthenticationError("Invalid API key.")
+        raise AuthenticationError.from_template("UNAUTHORIZED_INVALID_API_KEY")
 
     if authorization and authorization.lower().startswith("bearer "):
         jwt_secret = settings.effective_jwt_secret_key
         if not jwt_secret:
-            raise AuthenticationError("Bearer token authentication is not configured.")
+            raise AuthenticationError.from_template("UNAUTHORIZED_BEARER_NOT_CONFIGURED")
         token = authorization.split(" ", 1)[1].strip()
         try:
             claims = jwt.decode(
@@ -102,9 +102,9 @@ def verify_api_credentials(
             digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()[:12]
             return f"jwt:{digest}"
         except jwt.PyJWTError as exc:
-            raise AuthenticationError("Invalid or expired bearer token.") from exc
+            raise AuthenticationError.from_template("UNAUTHORIZED_INVALID_BEARER") from exc
 
-    raise AuthenticationError("Missing API key or bearer token.")
+    raise AuthenticationError.from_template("UNAUTHORIZED_MISSING_CREDENTIALS")
 
 
 def create_debug_bearer_token(
@@ -156,7 +156,7 @@ class ChallengeTokenManager:
             challenges=actions,
             challenges_fa=[_CHALLENGE_LABELS_FA[a] for a in actions],
             expires_at=expires_at,
-            instructions=[_CHALLENGE_INSTRUCTIONS[a] for a in actions],
+            instructions_en=[_CHALLENGE_INSTRUCTIONS_EN[a] for a in actions],
             instructions_fa=[_CHALLENGE_INSTRUCTIONS_FA[a] for a in actions],
             nonce=nonce,
         )
@@ -165,18 +165,18 @@ class ChallengeTokenManager:
         try:
             claims = jwt.decode(token, self._signing_key, algorithms=["HS256"])
         except jwt.ExpiredSignatureError as exc:
-            raise ChallengeError("CHALLENGE_EXPIRED", "Liveness challenge token has expired.") from exc
+            raise ChallengeError.from_template("CHALLENGE_EXPIRED") from exc
         except jwt.PyJWTError as exc:
-            raise ChallengeError("CHALLENGE_INVALID", "Invalid liveness challenge token.") from exc
+            raise ChallengeError.from_template("CHALLENGE_INVALID_TOKEN") from exc
 
         nonce = str(claims.get("jti", ""))
         raw_actions = claims.get("challenges", [])
         if not nonce or not isinstance(raw_actions, list) or not raw_actions:
-            raise ChallengeError("CHALLENGE_INVALID", "Malformed liveness challenge token.")
+            raise ChallengeError.from_template("CHALLENGE_MALFORMED_TOKEN")
         try:
             actions = [ChallengeAction(item) for item in raw_actions]
         except ValueError as exc:
-            raise ChallengeError("CHALLENGE_INVALID", "Unsupported action in challenge token.") from exc
+            raise ChallengeError.from_template("CHALLENGE_UNSUPPORTED_ACTION") from exc
         return nonce, actions
 
     def consume(self, token: str) -> list[ChallengeAction]:

@@ -14,7 +14,7 @@ class ChallengeResponse(BaseModel):
     challenges: list[ChallengeAction]
     challenges_fa: list[str]
     expires_at: datetime
-    instructions: list[str]
+    instructions_en: list[str]
     instructions_fa: list[str]
 
 

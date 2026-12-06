@@ -1,0 +1,13 @@
+.venv/
+.git/
+.pytest_cache/
+.ruff_cache/
+.runtime_tmp/
+models/
+__pycache__/
+*.pyc
+.env
+example_national_cards/
+example_self_images/
+example_self_videos/
+

@@ -1,0 +1,62 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PREFETCH_MODELS: "true"
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.example
+    environment:
+      APP_ENV: production
+      REDIS_URL: redis://redis:6379/0
+      TEMP_DIR: /tmp/id_verification_tmp
+      MODEL_DIR: /app/models
+      EASYOCR_MODEL_DIR: /app/models/easyocr
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change-this-32-byte-secret-key-in-prod!!}
+      API_KEYS: ${API_KEYS:-prod-api-key-change-me}
+      CHALLENGE_SIGNING_KEY: ${CHALLENGE_SIGNING_KEY:-change-challenge-signing-secret}
+    tmpfs:
+      - /tmp/id_verification_tmp:size=512m,mode=0700,uid=1000,gid=1000
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PREFETCH_MODELS: "true"
+    restart: unless-stopped
+    command: ["arq", "id_verification.worker.WorkerSettings"]
+    env_file:
+      - .env.example
+    environment:
+      APP_ENV: production
+      REDIS_URL: redis://redis:6379/0
+      TEMP_DIR: /tmp/id_verification_tmp
+      MODEL_DIR: /app/models
+      EASYOCR_MODEL_DIR: /app/models/easyocr
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change-this-32-byte-secret-key-in-prod!!}
+      API_KEYS: ${API_KEYS:-prod-api-key-change-me}
+      CHALLENGE_SIGNING_KEY: ${CHALLENGE_SIGNING_KEY:-change-challenge-signing-secret}
+    tmpfs:
+      - /tmp/id_verification_tmp:size=512m,mode=0700,uid=1000,gid=1000
+    depends_on:
+      redis:
+        condition: service_healthy
+

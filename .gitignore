@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.env
+.runtime_tmp/
+models/*.onnx
+models/*.task
+models/*.pth
+models/**/*.onnx
+models/**/*.pth
+dist/
+build/
+*.egg-info/
+

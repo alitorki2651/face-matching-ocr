@@ -5,7 +5,14 @@ from __future__ import annotations
 import numpy as np
 
 from id_verification.pipelines.face.detector import DetectedFace
-from id_verification.pipelines.liveness.active import verify_action_trajectories
+from id_verification.pipelines.liveness.active import (
+    _LEFT_EYE_IDX,
+    _POSE_LANDMARK_IDS,
+    _RIGHT_EYE_IDX,
+    compute_ear,
+    estimate_head_pose_angles,
+    verify_action_trajectories,
+)
 from id_verification.pipelines.liveness.temporal import analyze_temporal_forensics
 from id_verification.schemas.common import (
     CardType,
@@ -79,6 +86,126 @@ def test_active_challenge_trajectories() -> None:
     )
     assert ok_bad is False
     assert "CHALLENGE_BLINK_NOT_DETECTED" in failures_bad
+
+    # Insufficient pitch frames must fail cleanly rather than raising on empty median
+    ok_short, failures_short = verify_action_trajectories(
+        [ChallengeAction.LOOK_DOWN], ears, yaws, [0.0, 0.1]
+    )
+    assert ok_short is False
+    assert failures_short == ["INSUFFICIENT_LANDMARK_FRAMES"]
+
+
+def _project_pose_landmarks(rx_deg: float, ry_deg: float, width: int = 720, height: int = 1280) -> np.ndarray:
+    """Project a symmetric 3D face in OpenCV camera coordinates (+X right, +Y down, +Z away) to 478x2 landmarks."""
+    pts_head = np.array(
+        [
+            [0.0, 0.0, -100.0],    # Nose tip (1)
+            [0.0, 160.0, -10.0],   # Chin (152)
+            [-95.0, -95.0, -10.0], # Image-left eye outer corner (33)
+            [95.0, -95.0, -10.0],  # Image-right eye outer corner (263)
+            [-60.0, 60.0, -10.0],  # Image-left mouth corner (61)
+            [60.0, 60.0, -10.0],   # Image-right mouth corner (291)
+        ],
+        dtype=np.float64,
+    )
+    rx, ry = np.radians(rx_deg), np.radians(ry_deg)
+    rot_x = np.array([[1.0, 0.0, 0.0], [0.0, np.cos(rx), -np.sin(rx)], [0.0, np.sin(rx), np.cos(rx)]])
+    rot_y = np.array([[np.cos(ry), 0.0, np.sin(ry)], [0.0, 1.0, 0.0], [-np.sin(ry), 0.0, np.cos(ry)]])
+    posed = (rot_y @ rot_x @ pts_head.T).T + np.array([0.0, 0.0, 900.0])
+
+    focal = float(max(width, height))
+    cam = np.array([[focal, 0.0, width / 2.0], [0.0, focal, height / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    proj = (cam @ posed.T).T
+    pts_6 = proj[:, :2] / proj[:, 2:3]
+
+    full_pts = np.zeros((478, 2), dtype=np.float64)
+    for lm_id, xy in zip(_POSE_LANDMARK_IDS, pts_6, strict=True):
+        full_pts[lm_id] = xy
+    return full_pts
+
+
+def test_solvepnp_head_pose_directions_and_pitch_stability() -> None:
+    w, h = 720, 1280
+    neutral = estimate_head_pose_angles(_project_pose_landmarks(0.0, 0.0, w, h), w, h)
+    assert neutral is not None
+    neutral_pitch, neutral_yaw = neutral
+    assert abs(neutral_pitch) < 15.0
+    assert abs(neutral_yaw) < 2.0
+
+    # Deep downward head tilt (rx=+25 deg) must remain valid (no behind-camera flip) and register negative pitch
+    deep_down = estimate_head_pose_angles(_project_pose_landmarks(25.0, 0.0, w, h), w, h)
+    assert deep_down is not None
+    assert deep_down[0] - neutral_pitch < -15.0
+
+    # Simulate un-mirrored camera: subject turns to their left (ry=-18 deg, nose -> image right)
+    # and looks down (rx=+15 deg) after an initial neutral baseline.
+    poses_unmirrored = [
+        estimate_head_pose_angles(_project_pose_landmarks(rx, ry, w, h), w, h, mirrored_video=False)
+        for rx, ry in [(0, 0), (0, 0), (0, -8), (0, -18), (8, -10), (16, 0), (5, 0)]
+    ]
+    assert all(p is not None for p in poses_unmirrored)
+    pitches = [p[0] for p in poses_unmirrored if p is not None]
+    yaws = [p[1] for p in poses_unmirrored if p is not None]
+    ears = [0.30] * len(poses_unmirrored)
+
+    ok_left_down, fail_left_down = verify_action_trajectories(
+        [ChallengeAction.TURN_LEFT, ChallengeAction.LOOK_DOWN], ears, yaws, pitches
+    )
+    assert ok_left_down is True
+    assert fail_left_down == []
+
+    # Same un-mirrored turn-left + look-down must NOT falsely pass TURN_RIGHT or LOOK_UP
+    ok_opposite, fail_opposite = verify_action_trajectories(
+        [ChallengeAction.TURN_RIGHT, ChallengeAction.LOOK_UP], ears, yaws, pitches
+    )
+    assert ok_opposite is False
+    assert set(fail_opposite) == {"CHALLENGE_TURN_RIGHT_NOT_DETECTED", "CHALLENGE_LOOK_UP_NOT_DETECTED"}
+
+    # Horizontally mirrored selfie mode: nose moving image-left (ry=+18 deg) maps to TURN_LEFT
+    poses_mirrored = [
+        estimate_head_pose_angles(_project_pose_landmarks(rx, ry, w, h), w, h, mirrored_video=True)
+        for rx, ry in [(0, 0), (0, 0), (-14, 18), (0, 0), (0, 0)]
+    ]
+    assert all(p is not None for p in poses_mirrored)
+    ok_mirr, fail_mirr = verify_action_trajectories(
+        [ChallengeAction.TURN_LEFT, ChallengeAction.LOOK_UP],
+        [0.30] * len(poses_mirrored),
+        [p[1] for p in poses_mirrored if p is not None],
+        [p[0] for p in poses_mirrored if p is not None],
+    )
+    assert ok_mirr is True
+    assert fail_mirr == []
+
+
+def test_right_and_left_eye_ear_landmarks_measure_vertical_aperture() -> None:
+    pts = np.zeros((478, 2), dtype=np.float64)
+
+    # Assign MediaPipe landmarks by anatomical ID so swapped lower-lid indices are caught immediately.
+    for dy, closed in [(8.0, False), (1.0, True)]:
+        # Subject left eye (image right): corners 362..263, upper (385, 387), lower (380, 373)
+        pts[362] = [400.0, 200.0]
+        pts[385] = [415.0, 200.0 - dy]
+        pts[387] = [435.0, 200.0 - dy]
+        pts[263] = [450.0, 200.0]
+        pts[380] = [415.0, 200.0 + dy]
+        pts[373] = [435.0, 200.0 + dy]
+
+        # Subject right eye (image left): corners 33..133, upper (160, 158), lower (144, 153)
+        pts[33] = [100.0, 200.0]
+        pts[160] = [115.0, 200.0 - dy]
+        pts[158] = [135.0, 200.0 - dy]
+        pts[133] = [150.0, 200.0]
+        pts[144] = [115.0, 200.0 + dy]
+        pts[153] = [135.0, 200.0 + dy]
+
+        left_ear = compute_ear(pts[_LEFT_EYE_IDX])
+        right_ear = compute_ear(pts[_RIGHT_EYE_IDX])
+        if closed:
+            assert left_ear < 0.05
+            assert right_ear < 0.05
+        else:
+            assert abs(left_ear - 0.32) < 1e-6
+            assert abs(right_ear - 0.32) < 1e-6
 
 
 def test_overall_decision_never_auto_approves_failures() -> None:

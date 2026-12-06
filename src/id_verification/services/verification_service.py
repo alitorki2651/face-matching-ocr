@@ -79,7 +79,12 @@ class ServiceContainer:
         )
         landmarker_path = model_dir / "face_landmarker.task"
         active_verifier = (
-            MediaPipeActiveLivenessVerifier(landmarker_path) if landmarker_path.exists() else None
+            MediaPipeActiveLivenessVerifier(
+                landmarker_path,
+                mirrored_video=settings.liveness_active_mirrored_video,
+            )
+            if landmarker_path.exists()
+            else None
         )
 
         ocr_pipeline = NationalCardOcrPipeline(settings, face_detector, ocr_engine)

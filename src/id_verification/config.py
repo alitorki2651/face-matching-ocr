@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     liveness_passive_threshold: float = 0.55
     liveness_min_temporal_motion: float = 0.0025
     liveness_require_active_challenge: bool = False
+    liveness_active_mirrored_video: bool = False
     video_min_track_consistency: float = 0.75
 
     @field_validator("temp_dir", "model_dir", mode="before")

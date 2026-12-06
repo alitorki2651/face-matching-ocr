@@ -14,19 +14,21 @@ from mediapipe.tasks.python import vision as mp_vision
 from id_verification.core.runtime import enforce_cpu_runtime
 from id_verification.schemas.common import ChallengeAction
 
-# MediaPipe 478-point landmark indices for Eye Aspect Ratio (EAR)
+# MediaPipe 478-point landmark indices for Eye Aspect Ratio (EAR):
+# [outer/left corner, upper-1, upper-2, inner/right corner, lower-2, lower-1]
 _LEFT_EYE_IDX = [362, 385, 387, 263, 373, 380]
-_RIGHT_EYE_IDX = [33, 160, 158, 133, 144, 153]
+_RIGHT_EYE_IDX = [33, 160, 158, 133, 153, 144]
 
-# Generic 3D face model coordinates for solvePnP head pose estimation
+# Generic 3D face model in OpenCV camera-aligned coordinates (+X right, +Y down, +Z into head)
+# so a frontal neutral face starts near (pitch=0, yaw=0, roll=0) away from +/-180 deg discontinuities.
 _FACE_3D_POINTS = np.array(
     [
-        (0.0, 0.0, 0.0),          # Nose tip (1)
-        (0.0, -330.0, -65.0),     # Chin (152)
-        (-225.0, 170.0, -135.0),  # Left eye outer corner (33)
-        (225.0, 170.0, -135.0),   # Right eye outer corner (263)
-        (-150.0, -150.0, -125.0), # Left mouth corner (61)
-        (150.0, -150.0, -125.0),  # Right mouth corner (291)
+        (0.0, 0.0, 0.0),           # Nose tip (1)
+        (0.0, 330.0, 65.0),        # Chin (152)
+        (-225.0, -170.0, 135.0),   # Subject right / image-left eye outer corner (33)
+        (225.0, -170.0, 135.0),    # Subject left / image-right eye outer corner (263)
+        (-150.0, 150.0, 125.0),    # Subject right / image-left mouth corner (61)
+        (150.0, 150.0, 125.0),     # Subject left / image-right mouth corner (291)
     ],
     dtype=np.float64,
 )
@@ -41,6 +43,55 @@ def compute_ear(eye_pts: np.ndarray) -> float:
     return (v1 + v2) / max(1e-6, 2.0 * h)
 
 
+def _wrapped_angle_delta(angle: float, baseline: float) -> float:
+    """Return signed shortest-arc difference (angle - baseline) in [-180, 180)."""
+    return ((angle - baseline + 180.0) % 360.0) - 180.0
+
+
+def estimate_head_pose_angles(
+    pts_2d: np.ndarray,
+    frame_width: int,
+    frame_height: int,
+    *,
+    mirrored_video: bool = False,
+) -> tuple[float, float] | None:
+    """
+    Estimate (pitch, yaw) in degrees from 478-point 2D MediaPipe face landmarks.
+
+    Sign convention returned matches `verify_action_trajectories`:
+    - `pitch`: positive when looking up, negative when looking down.
+    - `yaw`: positive when turning toward the subject's physical left (for un-mirrored
+      cameras, nose moving toward image right; flip via `mirrored_video=True` if input
+      video frames are horizontally mirrored).
+    """
+    if frame_width <= 0 or frame_height <= 0 or pts_2d.shape[0] <= max(_POSE_LANDMARK_IDS):
+        return None
+
+    img_pts = np.asarray(pts_2d[_POSE_LANDMARK_IDS], dtype=np.float64)
+    focal = float(max(frame_width, frame_height))
+    cam = np.array(
+        [[focal, 0.0, frame_width / 2.0], [0.0, focal, frame_height / 2.0], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    dist = np.zeros((4, 1), dtype=np.float64)
+
+    ok, rvec, tvec = cv2.solvePnP(
+        _FACE_3D_POINTS, img_pts, cam, dist, flags=cv2.SOLVEPNP_SQPNP
+    )
+    if not ok or float(tvec[2][0]) <= 0.0:
+        ok, rvec, tvec = cv2.solvePnP(
+            _FACE_3D_POINTS, img_pts, cam, dist, flags=cv2.SOLVEPNP_ITERATIVE
+        )
+    if not ok or float(tvec[2][0]) <= 0.0:
+        return None
+
+    rmat, _ = cv2.Rodrigues(rvec)
+    angles, _, _, _, _, _ = cv2.RQDecomp3x3(rmat)
+    pitch = -float(angles[0])
+    yaw = float(angles[1]) if mirrored_video else -float(angles[1])
+    return pitch, yaw
+
+
 def verify_action_trajectories(
     actions: list[ChallengeAction],
     ear_series: list[float],
@@ -51,7 +102,7 @@ def verify_action_trajectories(
     Verify temporal action curves against challenged actions.
     Requires genuine open -> transition -> peak/return curves, not static thresholds.
     """
-    if len(ear_series) < 5 or len(yaw_series) < 5:
+    if len(ear_series) < 5 or len(yaw_series) < 5 or len(pitch_series) < 5:
         return False, ["INSUFFICIENT_LANDMARK_FRAMES"]
 
     failures: list[str] = []
@@ -60,8 +111,8 @@ def verify_action_trajectories(
 
     baseline_yaw = float(np.median(yaw_series[: max(2, len(yaw_series) // 4)]))
     baseline_pitch = float(np.median(pitch_series[: max(2, len(pitch_series) // 4)]))
-    yaw_deltas = [y - baseline_yaw for y in yaw_series]
-    pitch_deltas = [p - baseline_pitch for p in pitch_series]
+    yaw_deltas = [_wrapped_angle_delta(y, baseline_yaw) for y in yaw_series]
+    pitch_deltas = [_wrapped_angle_delta(p, baseline_pitch) for p in pitch_series]
 
     for action in actions:
         if action == ChallengeAction.BLINK:
@@ -88,7 +139,7 @@ def verify_action_trajectories(
 class MediaPipeActiveLivenessVerifier:
     """Thread-safe MediaPipe FaceLandmarker extractor for EAR and 3D head pose trajectories."""
 
-    def __init__(self, model_path: Path) -> None:
+    def __init__(self, model_path: Path, *, mirrored_video: bool = False) -> None:
         if not model_path.exists():
             raise FileNotFoundError(
                 f"MediaPipe FaceLandmarker model not found at {model_path}. Run scripts/download_models.py first."
@@ -108,6 +159,7 @@ class MediaPipeActiveLivenessVerifier:
         )
         self._landmarker = mp_vision.FaceLandmarker.create_from_options(options)
         self._lock = threading.Lock()
+        self._mirrored_video = mirrored_video
 
     def close(self) -> None:
         """Release underlying MediaPipe FaceLandmarker resources."""
@@ -139,18 +191,15 @@ class MediaPipeActiveLivenessVerifier:
             right_ear = compute_ear(pts_2d[_RIGHT_EYE_IDX])
             ear_series.append(0.5 * (left_ear + right_ear))
 
-            img_pts = pts_2d[_POSE_LANDMARK_IDS]
-            focal = float(w)
-            cam = np.array([[focal, 0.0, w / 2.0], [0.0, focal, h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-            dist = np.zeros((4, 1), dtype=np.float64)
-            ok, rvec, tvec = cv2.solvePnP(
-                _FACE_3D_POINTS, img_pts, cam, dist, flags=cv2.SOLVEPNP_ITERATIVE
+            pose = estimate_head_pose_angles(
+                pts_2d,
+                frame_width=w,
+                frame_height=h,
+                mirrored_video=self._mirrored_video,
             )
-            if ok:
-                rmat, _ = cv2.Rodrigues(rvec)
-                proj = cv2.hconcat((rmat, tvec))
-                _, _, _, _, _, _, angles = cv2.decomposeProjectionMatrix(proj)
-                pitch_series.append(float(angles[0][0]))
-                yaw_series.append(float(angles[1][0]))
+            if pose is not None:
+                pitch, yaw = pose
+                pitch_series.append(pitch)
+                yaw_series.append(yaw)
 
         return verify_action_trajectories(actions, ear_series, yaw_series, pitch_series)

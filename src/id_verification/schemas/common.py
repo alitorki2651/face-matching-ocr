@@ -42,7 +42,6 @@ class OverallVerificationStatus(str, Enum):
     VERIFIED = "VERIFIED"
     REJECTED = "REJECTED"
     MANUAL_REVIEW = "MANUAL_REVIEW"
-    PROCESSING = "PROCESSING"
 
 
 class ChallengeAction(str, Enum):

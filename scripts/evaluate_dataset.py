@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from id_verification.config import Settings  # noqa: E402
-from id_verification.core.security import ChallengeTokenManager, SecretCrypto  # noqa: E402
-from id_verification.core.session_store import EphemeralStore  # noqa: E402
+from id_verification.core.runtime import enforce_cpu_runtime  # noqa: E402
+from id_verification.core.security import ChallengeTokenManager  # noqa: E402
 from id_verification.core.storage import TempStorageManager  # noqa: E402
 from id_verification.services.verification_service import (  # noqa: E402
     ServiceContainer,
@@ -22,15 +22,14 @@ from id_verification.services.verification_service import (  # noqa: E402
 
 
 def main() -> None:
+    enforce_cpu_runtime()
     cfg = Settings(
         model_dir=ROOT / "models",
         temp_dir=ROOT / ".runtime_tmp",
     )
-    crypto = SecretCrypto(cfg.encryption_key, app_env=cfg.app_env)
-    store = EphemeralStore(crypto=crypto)
     storage = TempStorageManager(cfg.temp_dir)
     chal = ChallengeTokenManager(cfg.challenge_signing_key)
-    container = ServiceContainer.build(cfg, store, storage, chal)
+    container = ServiceContainer.build(cfg, storage, chal)
     service = VerificationService(container)
 
     report: dict[str, object] = {"cards": [], "face_pairs": [], "videos": []}
@@ -39,7 +38,7 @@ def main() -> None:
     card_files = sorted(card_dir.glob("*"))
     for cf in card_files:
         t0 = time.perf_counter()
-        res = service.extract_national_id(cf.read_bytes(), request_id=f"eval-{cf.name}", create_session=True)
+        res = service.extract_national_id(cf.read_bytes(), request_id=f"eval-{cf.name}")
         dt = time.perf_counter() - t0
         report["cards"].append(
             {
@@ -93,4 +92,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

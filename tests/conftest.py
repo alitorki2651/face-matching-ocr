@@ -25,13 +25,11 @@ def test_settings(tmp_path_factory: pytest.TempPathFactory) -> Settings:
         app_env="test",
         api_keys="test-api-key",
         jwt_secret_key="test-jwt-secret-key-at-least-32-bytes",
-        encryption_key="test-encryption-secret-key-32-bytes",
         challenge_signing_key="test-challenge-secret-key-32-bytes",
         model_dir=ROOT_DIR / "models",
         temp_dir=tmp_dir,
         rate_limit_requests=100,
         rate_limit_window_seconds=60,
-        redis_url="",
     )
 
 
@@ -66,4 +64,3 @@ def write_mp4_bytes(frames: list[np.ndarray], fps: float = 12.0, out_path: Path 
     if out_path is None:
         target.unlink(missing_ok=True)
     return data
-

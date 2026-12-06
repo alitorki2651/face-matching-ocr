@@ -10,7 +10,6 @@ from fastapi import Depends, Header, Request
 from id_verification.config import Settings
 from id_verification.core.rate_limit import RateLimiter
 from id_verification.core.security import verify_api_credentials
-from id_verification.core.session_store import EphemeralStore
 from id_verification.services.verification_service import VerificationService
 
 
@@ -38,13 +37,7 @@ def get_verification_service(request: Request) -> VerificationService:
     return request.app.state.verification_service
 
 
-def get_ephemeral_store(request: Request) -> EphemeralStore:
-    return request.app.state.ephemeral_store
-
-
 AuthenticatedClient = Annotated[str, Depends(require_authenticated_client)]
 RequestIdDep = Annotated[str, Depends(get_request_id)]
 ServiceDep = Annotated[VerificationService, Depends(get_verification_service)]
-StoreDep = Annotated[EphemeralStore, Depends(get_ephemeral_store)]
 SettingsDep = Annotated[Settings, Depends(get_settings_dep)]
-

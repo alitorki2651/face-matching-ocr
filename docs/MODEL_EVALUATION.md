@@ -29,7 +29,7 @@
 ## 4. Infrastructure Sizing & Calibration Notes
 
 - **Minimum Dev (CPU):** 4 vCPU (AVX2), 6–8 GB RAM, 8 GB disk.
-- **Production CPU Worker:** 8+ vCPU, 12–16 GB RAM, 20 GB SSD + `tmpfs` + Redis.
+- **Production CPU Service:** 8+ vCPU, 12–16 GB RAM, 20 GB SSD + `tmpfs`.
 - **Production GPU Worker:** 8 vCPU, 16 GB RAM, NVIDIA T4/L4 (8–16 GB VRAM).
 - **Threshold Calibration:** Thresholds (`OCR_MIN_FIELD_CONFIDENCE`, `FACE_VERIFY_THRESHOLD`, `FACE_REVIEW_THRESHOLD`, `LIVENESS_PASSIVE_THRESHOLD`) are exposed via environment variables and should be calibrated on a representative labeled dataset of both Iranian National ID formats before production enforcement.
 

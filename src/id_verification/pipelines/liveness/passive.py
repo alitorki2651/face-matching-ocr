@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
+from id_verification.core.runtime import create_cpu_onnx_session
 from id_verification.pipelines.face.detector import DetectedFace
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -59,19 +63,13 @@ class PassiveAntiSpoofEnsemble:
         model_v1se_path: Path,
         providers: list[str] | None = None,
     ) -> None:
-        available = ort.get_available_providers()
-        chosen = [p for p in (providers or ["CPUExecutionProvider"]) if p in available] or [
-            "CPUExecutionProvider"
-        ]
         self._models: list[tuple[ort.InferenceSession, str, str, float]] = []
         for path, scale in ((model_v2_path, 2.7), (model_v1se_path, 4.0)):
-            if not path.exists():
-                raise FileNotFoundError(
-                    f"Passive anti-spoof model not found at {path}. Run scripts/download_models.py first."
-                )
-            opts = ort.SessionOptions()
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            sess = ort.InferenceSession(str(path), sess_options=opts, providers=chosen)
+            sess = create_cpu_onnx_session(
+                model_path=path,
+                model_label="Passive anti-spoof",
+                providers=providers,
+            )
             self._models.append(
                 (sess, sess.get_inputs()[0].name, sess.get_outputs()[0].name, scale)
             )

@@ -11,6 +11,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
+CPU_LAUNCH_ENV: dict[str, str] = {
+    "CUDA_VISIBLE_DEVICES": "",
+    "HIP_VISIBLE_DEVICES": "",
+    "ROCR_VISIBLE_DEVICES": "",
+    "OPENCV_OPENCL_DEVICE": "disabled",
+    "ENABLE_GPU": "false",
+    "ONNX_PROVIDERS": "CPUExecutionProvider",
+}
 
 
 def resolve_python_executable() -> str:
@@ -35,6 +43,7 @@ def build_launch_spec(
         raise ValueError("Debug mode cannot be combined with --app-env production.")
 
     env = dict(os.environ if base_env is None else base_env)
+    env.update(CPU_LAUNCH_ENV)
     src_path = str(ROOT / "src")
     existing_py_path = env.get("PYTHONPATH", "")
     if src_path not in existing_py_path.split(os.pathsep):

@@ -24,19 +24,15 @@ dependencies = [
     "easyocr>=1.7.1",
     "huggingface-hub>=0.23.0",
     "socksio>=1.0.0",
-    "cryptography>=42.0.0",
     "PyJWT>=2.8.0",
     "jdatetime>=5.0",
     "rapidfuzz>=3.9.0",
     "structlog>=24.1.0",
-    "redis>=5.0.0",
-    "arq>=0.26.0",
     "filetype>=1.2.0",
     "pytesseract>=0.3.10",
 ]
 
 [project.optional-dependencies]
-gpu = ["onnxruntime-gpu>=1.17.0"]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",

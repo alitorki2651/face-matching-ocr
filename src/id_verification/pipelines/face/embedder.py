@@ -6,28 +6,18 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
+
+from id_verification.core.runtime import create_cpu_onnx_session
 
 
 class AuraFaceEmbedder:
     """512-d L2-normalized face embedding extractor using fal/AuraFace-v1 (Apache-2.0)."""
 
     def __init__(self, model_path: Path, providers: list[str] | None = None) -> None:
-        if not model_path.exists():
-            raise FileNotFoundError(
-                f"AuraFace model not found at {model_path}. Run scripts/download_models.py first."
-            )
-        sess_opts = ort.SessionOptions()
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        available = ort.get_available_providers()
-        chosen = [p for p in (providers or ["CPUExecutionProvider"]) if p in available]
-        if not chosen:
-            chosen = ["CPUExecutionProvider"]
-
-        self._session = ort.InferenceSession(
-            str(model_path),
-            sess_options=sess_opts,
-            providers=chosen,
+        self._session = create_cpu_onnx_session(
+            model_path=model_path,
+            model_label="AuraFace",
+            providers=providers,
         )
         self._input_name = self._session.get_inputs()[0].name
         self._output_name = self._session.get_outputs()[0].name

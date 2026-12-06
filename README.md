@@ -21,9 +21,9 @@ Production-ready, 100% offline-capable REST microservice for extracting Persian 
   - **Passive anti-spoofing:** `MiniFASNetV2` + `MiniFASNetV1SE` ONNX multi-scale ensemble (`passive.py`).
   - **Temporal & replay forensics:** Static still-image detection, 2D planar motion detection, and FFT screen moiré checks (`temporal.py`).
   - **Optional active challenge tokens:** Unpredictable single-use challenge sequences (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`) verified via MediaPipe `FaceLandmarker` EAR & 3D `solvePnP` head pose (`active.py`).
-  - Synchronous or asynchronous Redis/ARQ job execution (`worker.py`).
+  - Stateless synchronous request execution accepting OCR data directly in `/verify` requests without running OCR twice.
 - **Security & Privacy**
-  - Magic-byte content inspection (rejects disguised/malformed uploads), decompression-bomb guards, UUID-isolated `0700` temp storage with immediate deletion, API key / Bearer JWT authentication, sliding-window rate limiting, AES-256-GCM encrypted short-lived session store, and PII/biometric-redacted JSON audit logging.
+  - Magic-byte content inspection (rejects disguised/malformed uploads), decompression-bomb guards, UUID-isolated `0700` temp storage with immediate deletion, API key / Bearer JWT authentication, in-memory sliding-window rate limiting, single-use in-memory challenge nonce replay protection, and PII/biometric-redacted JSON audit logging.
 
 ---
 
@@ -71,14 +71,12 @@ Interactive OpenAPI docs (disabled automatically when `APP_ENV=production`) are 
 ## Docker Compose Deployment (Production)
 
 ```bash
-# Set strong ENCRYPTION_KEY, API_KEYS, CHALLENGE_SIGNING_KEY in environment or .env
+# Set strong API_KEYS and CHALLENGE_SIGNING_KEY in environment or .env
 docker compose up --build -d
 ```
 
 This runs:
-- `redis`: ephemeral rate-limit, encrypted session TTL store, and async job broker
-- `api`: FastAPI service with `512m` `tmpfs` (`0700`) for temporary video processing
-- `worker`: ARQ async worker sharing Redis and pre-baked offline models (`PREFETCH_MODELS=true`)
+- `api`: Stateless FastAPI service with pre-baked offline CPU models (`PREFETCH_MODELS=true`) and `512m` `tmpfs` (`0700`) for temporary video processing
 
 ---
 
@@ -98,4 +96,3 @@ python scripts/evaluate_dataset.py
 - [Architecture & Pipeline Design](docs/ARCHITECTURE.md)
 - [REST API Reference](docs/API.md)
 - [Model Evaluation & Licensing Analysis](docs/MODEL_EVALUATION.md)
-

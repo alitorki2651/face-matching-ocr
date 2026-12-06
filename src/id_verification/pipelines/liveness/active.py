@@ -11,6 +11,7 @@ import numpy as np
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
+from id_verification.core.runtime import enforce_cpu_runtime
 from id_verification.schemas.common import ChallengeAction
 
 # MediaPipe 478-point landmark indices for Eye Aspect Ratio (EAR)
@@ -92,7 +93,11 @@ class MediaPipeActiveLivenessVerifier:
             raise FileNotFoundError(
                 f"MediaPipe FaceLandmarker model not found at {model_path}. Run scripts/download_models.py first."
             )
-        base_options = mp_python.BaseOptions(model_asset_path=str(model_path))
+        enforce_cpu_runtime()
+        base_options = mp_python.BaseOptions(
+            model_asset_path=str(model_path),
+            delegate=mp_python.BaseOptions.Delegate.CPU,
+        )
         options = mp_vision.FaceLandmarkerOptions(
             base_options=base_options,
             num_faces=1,
@@ -103,6 +108,11 @@ class MediaPipeActiveLivenessVerifier:
         )
         self._landmarker = mp_vision.FaceLandmarker.create_from_options(options)
         self._lock = threading.Lock()
+
+    def close(self) -> None:
+        """Release underlying MediaPipe FaceLandmarker resources."""
+        with self._lock:
+            self._landmarker.close()
 
     def verify_challenges(
         self,

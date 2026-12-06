@@ -9,6 +9,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from id_verification.core.runtime import enforce_cpu_runtime
+
 # Standard 112x112 ArcFace / AuraFace-v1 alignment reference points
 ARCFACE_REF_POINTS = np.array(
     [
@@ -54,6 +56,7 @@ class YuNetFaceDetector:
             raise FileNotFoundError(
                 f"YuNet model not found at {model_path}. Run scripts/download_models.py first."
             )
+        enforce_cpu_runtime()
         self._model_path = str(model_path)
         self._score_threshold = score_threshold
         self._nms_threshold = nms_threshold
@@ -66,6 +69,8 @@ class YuNetFaceDetector:
             self._score_threshold,
             self._nms_threshold,
             self._top_k,
+            cv2.dnn.DNN_BACKEND_OPENCV,
+            cv2.dnn.DNN_TARGET_CPU,
         )
 
     def detect(self, image_bgr: np.ndarray, score_threshold: float | None = None) -> list[DetectedFace]:

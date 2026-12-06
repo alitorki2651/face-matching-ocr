@@ -9,8 +9,7 @@ import pytest
 from tests.conftest import write_mp4_bytes
 
 from id_verification.config import Settings
-from id_verification.core.security import ChallengeTokenManager, SecretCrypto
-from id_verification.core.session_store import EphemeralStore
+from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import TempStorageManager
 from id_verification.schemas.common import (
     CardType,
@@ -19,6 +18,7 @@ from id_verification.schemas.common import (
     OverallVerificationStatus,
     VideoVerificationStatus,
 )
+from id_verification.schemas.ocr import OcrDataInput
 from id_verification.services.verification_service import ServiceContainer, VerificationService
 
 
@@ -41,13 +41,10 @@ def real_service(project_root: Path, tmp_path_factory: pytest.TempPathFactory) -
         app_env="test",
         model_dir=model_dir,
         temp_dir=tmp_path_factory.mktemp("real_tmp"),
-        encryption_key="integration-test-encryption-key-32bytes",
     )
-    crypto = SecretCrypto(cfg.encryption_key, app_env=cfg.app_env)
-    store = EphemeralStore(crypto=crypto)
     storage = TempStorageManager(cfg.temp_dir)
     chal = ChallengeTokenManager(cfg.challenge_signing_key)
-    container = ServiceContainer.build(cfg, store, storage, chal)
+    container = ServiceContainer.build(cfg, storage, chal)
     return VerificationService(container)
 
 
@@ -56,11 +53,10 @@ def test_real_new_smart_cards_ocr_and_orientation(
 ) -> None:
     for fname in ("nationalCard1.jpg", "nationalCard2.jpeg"):
         card_bytes = (project_root / "example_national_cards" / fname).read_bytes()
-        res = real_service.extract_national_id(card_bytes, request_id=f"test-{fname}", create_session=True)
+        res = real_service.extract_national_id(card_bytes, request_id=f"test-{fname}")
         assert res.card_type == CardType.NEW_SMART
         assert res.card_orientation_corrected_deg in (90, 270)
         assert res.portrait_detected is True
-        assert res.session_id is not None
         assert res.national_id == "0850207533"
         assert res.national_id_valid is True
         assert res.first_name is not None and "علی" in res.first_name
@@ -133,17 +129,31 @@ def test_real_live_video_verified_and_static_spoof_rejected(
 
 
 def test_real_complete_verification_end_to_end(
-    real_service: VerificationService, project_root: Path
+    real_service: VerificationService, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     smart_card = (project_root / "example_national_cards" / "nationalCard1.jpg").read_bytes()
     selfie_1 = (project_root / "example_self_images" / "self1.jpg").read_bytes()
     live_video = (project_root / "example_self_videos" / "self_verification_1.mp4").read_bytes()
 
+    def _fail_if_ocr_called(*_args, **_kwargs):
+        raise AssertionError("verify_complete must use request OCR data without running OCR pipeline")
+
+    monkeypatch.setattr(real_service._c.ocr_pipeline, "process", _fail_if_ocr_called)
+
+    ocr_data = OcrDataInput(
+        national_id="0850207533",
+        first_name="علی",
+        last_name="ترکی",
+        father_name="جواد",
+        birth_date="1378/07/21",
+        card_type=CardType.NEW_SMART,
+    )
     complete = real_service.verify_complete(
         card_bytes=smart_card,
         face_bytes=selfie_1,
         video_bytes=live_video,
         request_id="complete-e2e",
+        ocr_data=ocr_data,
     )
     assert complete.verified is True
     assert complete.overall_status == OverallVerificationStatus.VERIFIED

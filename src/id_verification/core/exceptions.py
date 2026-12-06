@@ -46,13 +46,6 @@ class RateLimitExceededError(VerificationError):
         )
 
 
-class SessionNotFoundError(VerificationError):
-    """Raised when a verification session token is missing, invalid, or expired."""
-
-    def __init__(self, message: str = "Verification session not found or expired.") -> None:
-        super().__init__(code="SESSION_NOT_FOUND", message=message, status_code=404)
-
-
 class ChallengeError(VerificationError):
     """Raised when an active liveness challenge token is invalid, expired, or reused."""
 

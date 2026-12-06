@@ -10,8 +10,9 @@ from id_verification.pipelines.card.classifier import (
     classify_card_visual,
     refine_card_type_with_ocr,
 )
+from id_verification.pipelines.card.pipeline import build_validated_extract_response
 from id_verification.pipelines.card.preprocessor import suppress_old_card_guilloche
-from id_verification.schemas.common import CardType
+from id_verification.schemas.common import CardType, ExtractionStatus
 
 
 def test_boundary_localization_warps_card_on_background() -> None:
@@ -67,3 +68,56 @@ def test_guilloche_suppression_preserves_black_text_over_cyan() -> None:
     text_roi = gray[250:420, 620:1300]
     assert np.min(text_roi) < 60
     assert np.percentile(text_roi, 3) < 120
+
+
+def test_build_validated_extract_response_for_request_ocr_data() -> None:
+    valid = build_validated_extract_response(
+        request_id="req-ok",
+        card_type=CardType.NEW_SMART,
+        orientation_deg=90,
+        portrait_detected=True,
+        raw_national_id="۰۴۹۹۳۷۰۸۹۹",
+        raw_first_name="علی",
+        raw_last_name="ترکی",
+        raw_father_name="جواد",
+        raw_birth_date="۱۳۷۸/۰۷/۲۱",
+        strip_non_persian_names=False,
+        emit_unknown_card_error=False,
+    )
+    assert valid.extraction_status == ExtractionStatus.SUCCESS
+    assert valid.national_id == "0499370899"
+    assert valid.birth_date == "1378/07/21"
+    assert valid.national_id_valid is True
+    assert valid.errors == []
+
+    bad_id = build_validated_extract_response(
+        request_id="req-bad-id",
+        card_type=CardType.UNKNOWN,
+        orientation_deg=0,
+        portrait_detected=True,
+        raw_national_id="0499370898",
+        raw_first_name="علی",
+        raw_last_name="ترکی",
+        raw_father_name="جواد",
+        raw_birth_date="1378/07/21",
+        strip_non_persian_names=False,
+        emit_unknown_card_error=False,
+    )
+    assert bad_id.national_id_valid is False
+    assert bad_id.extraction_status == ExtractionStatus.MANUAL_REVIEW
+    assert [e.code for e in bad_id.errors] == ["INVALID_NATIONAL_ID"]
+
+    missing_many = build_validated_extract_response(
+        request_id="req-missing",
+        card_type=CardType.UNKNOWN,
+        orientation_deg=0,
+        portrait_detected=True,
+        raw_national_id="0499370899",
+        raw_first_name=" ",
+        raw_last_name="",
+        raw_father_name="",
+        raw_birth_date="1378/07/21",
+        strip_non_persian_names=False,
+        emit_unknown_card_error=False,
+    )
+    assert missing_many.extraction_status == ExtractionStatus.FAILED

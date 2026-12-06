@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from id_verification.core.runtime import CPU_ONNX_PROVIDER
 
 
 class Settings(BaseSettings):
@@ -30,7 +32,6 @@ class Settings(BaseSettings):
     api_keys: str = Field(default="dev-local-api-key-change-me")
     jwt_secret_key: str = Field(default="")
     jwt_algorithm: str = "HS256"
-    encryption_key: str = Field(default="")
     challenge_signing_key: str = Field(default="dev-challenge-secret-change-me")
     challenge_ttl_seconds: int = 120
     cors_allowed_origins: str = Field(default="")
@@ -42,11 +43,6 @@ class Settings(BaseSettings):
     # Ephemeral Storage & Retention
     temp_dir: Path = Field(default=Path("./.runtime_tmp"))
     temp_file_ttl_seconds: int = 300
-    session_ttl_seconds: int = 900
-    job_ttl_seconds: int = 1800
-
-    # Redis (optional in dev/tests; recommended in production)
-    redis_url: str = Field(default="")
 
     # Model Artifacts & Runtime
     model_dir: Path = Field(default=Path("./models"))
@@ -62,7 +58,6 @@ class Settings(BaseSettings):
     min_video_duration_seconds: float = 1.5
     max_video_duration_seconds: float = 15.0
     video_sample_frames: int = 24
-    video_sync_max_bytes: int = 15 * 1024 * 1024
 
     # Calibrated Domain Thresholds (kept strictly separate)
     ocr_min_field_confidence: float = 0.40
@@ -80,6 +75,18 @@ class Settings(BaseSettings):
     @classmethod
     def _coerce_path(cls, value: str | Path) -> Path:
         return Path(value)
+
+    @field_validator("enable_gpu", mode="before")
+    @classmethod
+    def _force_cpu_only(cls, _value: Any) -> bool:
+        """Force CPU-only execution across all processes and pipelines."""
+        return False
+
+    @field_validator("onnx_providers", mode="before")
+    @classmethod
+    def _force_cpu_onnx_providers(cls, _value: Any) -> str:
+        """Force ONNX Runtime execution providers strictly to CPU."""
+        return CPU_ONNX_PROVIDER
 
     @property
     def is_debug_mode(self) -> bool:
@@ -110,10 +117,7 @@ class Settings(BaseSettings):
 
     @property
     def parsed_onnx_providers(self) -> list[str]:
-        providers = [item.strip() for item in self.onnx_providers.split(",") if item.strip()]
-        if self.enable_gpu and "CUDAExecutionProvider" not in providers:
-            providers.insert(0, "CUDAExecutionProvider")
-        return providers or ["CPUExecutionProvider"]
+        return [CPU_ONNX_PROVIDER]
 
     @property
     def parsed_cors_origins(self) -> list[str]:

@@ -1,19 +1,16 @@
-"""Security primitives: authentication, AES-GCM encryption, and challenge tokens."""
+"""Security primitives: API key/JWT authentication and single-use challenge tokens."""
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
-import json
-import os
 import secrets
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 import jwt
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from id_verification.config import Settings
 from id_verification.core.exceptions import AuthenticationError, ChallengeError
@@ -57,43 +54,24 @@ class IssuedChallenge:
     nonce: str
 
 
-class SecretCrypto:
-    """AES-256-GCM symmetric encryption for ephemeral sessions and async jobs."""
+class ChallengeReplayGuard:
+    """Thread-safe in-memory single-use nonce store with TTL eviction."""
 
-    def __init__(self, encoded_key: str, app_env: str = "development") -> None:
-        if encoded_key:
-            raw = self._decode_key(encoded_key)
-        else:
-            if app_env == "production":
-                raise RuntimeError("ENCRYPTION_KEY must be configured in production.")
-            raw = AESGCM.generate_key(bit_length=256)
-        self._aes = AESGCM(raw)
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._used_nonces: dict[str, float] = {}
 
-    @staticmethod
-    def _decode_key(encoded_key: str) -> bytes:
-        padded = encoded_key.strip()
-        try:
-            raw = base64.urlsafe_b64decode(padded + "=" * (-len(padded) % 4))
-            if len(raw) == 32:
-                return raw
-        except Exception:
-            pass
-        # Fall back to deterministic 32-byte key derivation from configured secret string.
-        return hashlib.sha256(padded.encode("utf-8")).digest()
+    def mark_used(self, nonce: str, ttl_seconds: int) -> None:
+        """Atomically ensure a challenge nonce cannot be replayed before expiry."""
+        now = time.monotonic()
+        with self._lock:
+            expired = [k for k, expires_at in self._used_nonces.items() if expires_at <= now]
+            for k in expired:
+                del self._used_nonces[k]
 
-    def encrypt_json(self, payload: dict[str, Any]) -> str:
-        nonce = os.urandom(12)
-        plaintext = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        ciphertext = self._aes.encrypt(nonce, plaintext, None)
-        return base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
-
-    def decrypt_json(self, token: str) -> dict[str, Any]:
-        blob = base64.urlsafe_b64decode(token.encode("ascii"))
-        if len(blob) < 13:
-            raise ValueError("Encrypted payload too short.")
-        nonce, ciphertext = blob[:12], blob[12:]
-        plaintext = self._aes.decrypt(nonce, ciphertext, None)
-        return json.loads(plaintext.decode("utf-8"))
+            if nonce in self._used_nonces:
+                raise ChallengeError("CHALLENGE_REPLAYED", "Challenge token has already been used.")
+            self._used_nonces[nonce] = now + max(1, ttl_seconds)
 
 
 def verify_api_credentials(
@@ -153,6 +131,7 @@ class ChallengeTokenManager:
         self._signing_key = signing_key
         self._ttl_seconds = ttl_seconds
         self._rng = secrets.SystemRandom()
+        self._replay_guard = ChallengeReplayGuard()
 
     def issue(self, num_actions: int = 2) -> IssuedChallenge:
         pool = list(ChallengeAction)
@@ -200,3 +179,8 @@ class ChallengeTokenManager:
             raise ChallengeError("CHALLENGE_INVALID", "Unsupported action in challenge token.") from exc
         return nonce, actions
 
+    def consume(self, token: str) -> list[ChallengeAction]:
+        """Verify token signature/expiry and enforce single-use replay protection in memory."""
+        nonce, actions = self.verify(token)
+        self._replay_guard.mark_used(nonce, self._ttl_seconds)
+        return actions

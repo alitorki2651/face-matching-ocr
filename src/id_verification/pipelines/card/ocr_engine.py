@@ -13,6 +13,7 @@ import easyocr
 import numpy as np
 from rapidfuzz import fuzz
 
+from id_verification.core.runtime import enforce_cpu_runtime
 from id_verification.pipelines.card.preprocessor import prepare_numeric_crop_variants
 from id_verification.pipelines.card.validators import (
     normalize_digits,
@@ -153,7 +154,9 @@ class PersianOcrEngine:
         enable_gpu: bool = False,
         use_tesseract_crosscheck: bool = True,
     ) -> None:
-        reader_kwargs: dict[str, Any] = {"gpu": enable_gpu, "verbose": False}
+        enforce_cpu_runtime()
+        _ = enable_gpu  # GPU acceleration is disabled; EasyOCR runs strictly on CPU.
+        reader_kwargs: dict[str, Any] = {"gpu": False, "verbose": False}
         if model_storage_directory:
             reader_kwargs["model_storage_directory"] = model_storage_directory
         self._reader = easyocr.Reader(["fa"], **reader_kwargs)

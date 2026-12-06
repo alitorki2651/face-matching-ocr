@@ -1,10 +1,21 @@
-"""Pydantic response schemas for National ID OCR extraction."""
+"""Pydantic schemas for National ID OCR input and extraction responses."""
 
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
 from id_verification.schemas.common import CardType, ErrorDetail, ExtractionStatus
+
+
+class OcrDataInput(BaseModel):
+    """Caller-supplied National ID OCR fields passed directly in verification requests."""
+
+    national_id: str
+    first_name: str
+    last_name: str
+    father_name: str
+    birth_date: str
+    card_type: CardType | None = None
 
 
 class OriginalFieldValues(BaseModel):
@@ -25,7 +36,6 @@ class FieldConfidences(BaseModel):
 
 class ExtractResponse(BaseModel):
     request_id: str
-    session_id: str | None = None
     card_type: CardType
     card_orientation_corrected_deg: int = Field(default=0, description="Applied CCW rotation (0/90/180/270).")
     national_id: str | None = Field(default=None, description="Normalized 10-digit English string.")
@@ -39,4 +49,3 @@ class ExtractResponse(BaseModel):
     portrait_detected: bool = False
     extraction_status: ExtractionStatus
     errors: list[ErrorDetail] = Field(default_factory=list)
-

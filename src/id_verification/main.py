@@ -8,27 +8,19 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any
 
-from arq import create_pool
-from arq.connections import RedisSettings
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
-from redis import Redis
 
 from id_verification.api.routes.health import router as health_router
-from id_verification.api.routes.jobs import router as jobs_router
 from id_verification.api.routes.national_id import router as national_id_router
 from id_verification.config import Settings, get_settings
 from id_verification.core.exceptions import VerificationError
 from id_verification.core.logging import configure_logging, get_logger
 from id_verification.core.rate_limit import RateLimiter
-from id_verification.core.security import (
-    ChallengeTokenManager,
-    SecretCrypto,
-    create_debug_bearer_token,
-)
-from id_verification.core.session_store import EphemeralStore
+from id_verification.core.runtime import enforce_cpu_runtime
+from id_verification.core.security import ChallengeTokenManager, create_debug_bearer_token
 from id_verification.core.storage import TempStorageManager
 from id_verification.services.verification_service import ServiceContainer, VerificationService
 
@@ -79,7 +71,6 @@ def _inject_debug_header_defaults(schema: dict[str, Any], cfg: Settings) -> None
 def create_app(
     settings: Settings | None = None,
     service_override: VerificationService | None = None,
-    store_override: EphemeralStore | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     configure_logging(cfg.log_level)
@@ -88,23 +79,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        redis_client: Redis | None = None
-        arq_pool: Any = None
-        if cfg.redis_url:
-            redis_client = Redis.from_url(cfg.redis_url, decode_responses=False)
-            try:
-                arq_pool = await create_pool(RedisSettings.from_dsn(cfg.redis_url))
-            except Exception as exc:
-                logger.warning("arq_pool_init_failed", error=str(exc))
-
-        crypto = SecretCrypto(cfg.encryption_key, app_env=cfg.app_env)
+        enforce_cpu_runtime()
         storage = TempStorageManager(cfg.temp_dir, ttl_seconds=cfg.temp_file_ttl_seconds)
-        store = store_override or EphemeralStore(
-            crypto=crypto,
-            session_ttl_seconds=cfg.session_ttl_seconds,
-            job_ttl_seconds=cfg.job_ttl_seconds,
-            redis_client=redis_client,
-        )
         challenge_mgr = ChallengeTokenManager(
             signing_key=cfg.challenge_signing_key,
             ttl_seconds=cfg.challenge_ttl_seconds,
@@ -112,7 +88,6 @@ def create_app(
         rate_limiter = RateLimiter(
             max_requests=cfg.rate_limit_requests,
             window_seconds=cfg.rate_limit_window_seconds,
-            redis_client=redis_client,
         )
 
         if service_override is not None:
@@ -120,16 +95,12 @@ def create_app(
         else:
             container = ServiceContainer.build(
                 settings=cfg,
-                store=store,
                 storage=storage,
                 challenge_manager=challenge_mgr,
             )
             verification_service = VerificationService(container)
 
         app.state.settings = cfg
-        app.state.redis_client = redis_client
-        app.state.arq_pool = arq_pool
-        app.state.ephemeral_store = store
         app.state.rate_limiter = rate_limiter
         app.state.verification_service = verification_service
 
@@ -139,10 +110,6 @@ def create_app(
         finally:
             cleanup_task.cancel()
             storage.cleanup_expired()
-            if arq_pool is not None:
-                await arq_pool.close()
-            if redis_client is not None:
-                redis_client.close()
 
     app = FastAPI(
         title=cfg.app_name,
@@ -185,7 +152,6 @@ def create_app(
 
     app.include_router(health_router)
     app.include_router(national_id_router)
-    app.include_router(jobs_router)
 
     if cfg.is_debug_mode:
 
@@ -208,4 +174,3 @@ def create_app(
 
 
 app = create_app()
-

@@ -5,7 +5,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     MODEL_DIR=/app/models \
     EASYOCR_MODEL_DIR=/app/models/easyocr \
-    TEMP_DIR=/tmp/id_verification_tmp
+    TEMP_DIR=/tmp/id_verification_tmp \
+    ONNX_PROVIDERS=CPUExecutionProvider \
+    ENABLE_GPU=false \
+    CUDA_VISIBLE_DEVICES="" \
+    HIP_VISIBLE_DEVICES="" \
+    ROCR_VISIBLE_DEVICES="" \
+    OPENCV_OPENCL_DEVICE=disabled
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \

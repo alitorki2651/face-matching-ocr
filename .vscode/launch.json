@@ -19,7 +19,13 @@
         "DEBUG": "true",
         "APP_ENV": "development",
         "LOG_LEVEL": "DEBUG",
-        "PYTHONPATH": "${workspaceFolder}/src"
+        "PYTHONPATH": "${workspaceFolder}/src",
+        "ENABLE_GPU": "false",
+        "ONNX_PROVIDERS": "CPUExecutionProvider",
+        "CUDA_VISIBLE_DEVICES": "",
+        "HIP_VISIBLE_DEVICES": "",
+        "ROCR_VISIBLE_DEVICES": "",
+        "OPENCV_OPENCL_DEVICE": "disabled"
       },
       "justMyCode": true
     },
@@ -41,7 +47,13 @@
         "DEBUG": "false",
         "APP_ENV": "development",
         "LOG_LEVEL": "INFO",
-        "PYTHONPATH": "${workspaceFolder}/src"
+        "PYTHONPATH": "${workspaceFolder}/src",
+        "ENABLE_GPU": "false",
+        "ONNX_PROVIDERS": "CPUExecutionProvider",
+        "CUDA_VISIBLE_DEVICES": "",
+        "HIP_VISIBLE_DEVICES": "",
+        "ROCR_VISIBLE_DEVICES": "",
+        "OPENCV_OPENCL_DEVICE": "disabled"
       },
       "justMyCode": true
     }

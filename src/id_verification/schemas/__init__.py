@@ -10,12 +10,13 @@ from id_verification.schemas.common import (
     VideoVerificationStatus,
 )
 from id_verification.schemas.face import FaceQualityMetrics, VerifyFaceResponse
-from id_verification.schemas.ocr import ExtractResponse, FieldConfidences, OriginalFieldValues
-from id_verification.schemas.verification import (
-    AsyncJobAcceptedResponse,
-    CompleteVerificationResponse,
-    JobStatusResponse,
+from id_verification.schemas.ocr import (
+    ExtractResponse,
+    FieldConfidences,
+    OcrDataInput,
+    OriginalFieldValues,
 )
+from id_verification.schemas.verification import CompleteVerificationResponse
 from id_verification.schemas.video import (
     ChallengeResponse,
     SpoofSignals,
@@ -24,7 +25,6 @@ from id_verification.schemas.video import (
 )
 
 __all__ = [
-    "AsyncJobAcceptedResponse",
     "CardType",
     "ChallengeAction",
     "ChallengeResponse",
@@ -35,7 +35,7 @@ __all__ = [
     "FaceQualityMetrics",
     "FaceVerificationStatus",
     "FieldConfidences",
-    "JobStatusResponse",
+    "OcrDataInput",
     "OriginalFieldValues",
     "OverallVerificationStatus",
     "SpoofSignals",
@@ -44,4 +44,3 @@ __all__ = [
     "VideoQualityMetrics",
     "VideoVerificationStatus",
 ]
-

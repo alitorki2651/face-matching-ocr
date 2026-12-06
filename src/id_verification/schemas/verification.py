@@ -1,9 +1,6 @@
-"""Consolidated KYC verification and async job status schemas."""
+"""Consolidated KYC verification response schema."""
 
 from __future__ import annotations
-
-from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -22,20 +19,3 @@ class CompleteVerificationResponse(BaseModel):
     face_verification: VerifyFaceResponse | None = None
     video_verification: VerifyVideoResponse | None = None
     errors: list[ErrorDetail] = Field(default_factory=list)
-
-
-class AsyncJobAcceptedResponse(BaseModel):
-    request_id: str
-    job_id: str
-    status: Literal["PENDING", "PROCESSING"] = "PENDING"
-    poll_url: str
-
-
-class JobStatusResponse(BaseModel):
-    job_id: str
-    status: Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"]
-    created_at: datetime
-    updated_at: datetime
-    result: VerifyVideoResponse | CompleteVerificationResponse | None = None
-    errors: list[ErrorDetail] = Field(default_factory=list)
-

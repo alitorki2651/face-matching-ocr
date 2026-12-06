@@ -1,24 +1,25 @@
-"""Service orchestration layer coordinating OCR, face verification, video liveness, and sessions."""
+"""Service orchestration layer coordinating OCR, face verification, and video liveness."""
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any
-
-import numpy as np
 
 from id_verification.config import Settings
 from id_verification.core.logging import get_logger
+from id_verification.core.runtime import enforce_cpu_runtime
 from id_verification.core.security import ChallengeTokenManager
-from id_verification.core.session_store import EphemeralStore
 from id_verification.core.storage import (
     TempStorageManager,
     decode_and_validate_image,
 )
+from id_verification.pipelines.card.boundary import localize_and_dewarp_card
+from id_verification.pipelines.card.classifier import classify_card_visual
 from id_verification.pipelines.card.ocr_engine import PersianOcrEngine
-from id_verification.pipelines.card.pipeline import NationalCardOcrPipeline
+from id_verification.pipelines.card.orientation import correct_card_orientation
+from id_verification.pipelines.card.pipeline import (
+    NationalCardOcrPipeline,
+    build_validated_extract_response,
+)
 from id_verification.pipelines.face.detector import YuNetFaceDetector
 from id_verification.pipelines.face.embedder import AuraFaceEmbedder
 from id_verification.pipelines.face.verifier import CardPortraitEmbedding, FaceVerificationPipeline
@@ -32,8 +33,8 @@ from id_verification.schemas.common import (
     OverallVerificationStatus,
     VideoVerificationStatus,
 )
-from id_verification.schemas.face import FaceQualityMetrics, VerifyFaceResponse
-from id_verification.schemas.ocr import ExtractResponse
+from id_verification.schemas.face import VerifyFaceResponse
+from id_verification.schemas.ocr import ExtractResponse, OcrDataInput
 from id_verification.schemas.verification import CompleteVerificationResponse
 from id_verification.schemas.video import ChallengeResponse, VerifyVideoResponse
 
@@ -42,11 +43,10 @@ logger = get_logger(__name__)
 
 @dataclass
 class ServiceContainer:
-    """Lazy/startup container holding loaded offline models and verification pipelines."""
+    """Startup container holding loaded offline models and verification pipelines."""
 
     settings: Settings
     storage: TempStorageManager
-    store: EphemeralStore
     challenge_manager: ChallengeTokenManager
     face_detector: YuNetFaceDetector
     face_embedder: AuraFaceEmbedder
@@ -58,10 +58,10 @@ class ServiceContainer:
     def build(
         cls,
         settings: Settings,
-        store: EphemeralStore,
         storage: TempStorageManager,
         challenge_manager: ChallengeTokenManager,
     ) -> ServiceContainer:
+        enforce_cpu_runtime()
         model_dir = settings.model_dir
         providers = settings.parsed_onnx_providers
 
@@ -91,12 +91,10 @@ class ServiceContainer:
             passive_antispoof=passive_antispoof,
             active_verifier=active_verifier,
             challenge_manager=challenge_manager,
-            ephemeral_store=store,
         )
         return cls(
             settings=settings,
             storage=storage,
-            store=store,
             challenge_manager=challenge_manager,
             face_detector=face_detector,
             face_embedder=face_embedder,
@@ -107,7 +105,7 @@ class ServiceContainer:
 
 
 class VerificationService:
-    """High-level facade used by REST endpoints and async workers."""
+    """High-level stateless facade used by REST endpoints."""
 
     def __init__(self, container: ServiceContainer) -> None:
         self._c = container
@@ -116,27 +114,10 @@ class VerificationService:
         self,
         card_bytes: bytes,
         request_id: str,
-        create_session: bool = False,
     ) -> ExtractResponse:
         card_bgr = decode_and_validate_image(card_bytes, self._c.settings, "national_card_image")
         ocr_res = self._c.ocr_pipeline.process(card_bgr, request_id=request_id)
         resp = ocr_res.response
-
-        if create_session:
-            portrait = self._c.face_pipeline.extract_card_portrait(
-                ocr_res.upright_card_bgr, already_upright=True
-            )
-            if portrait is not None:
-                session_id = uuid.uuid4().hex
-                self._c.store.save_verification_session(
-                    session_id,
-                    {
-                        "portrait_embedding": portrait.embedding.astype(float).tolist(),
-                        "portrait_quality": portrait.quality.model_dump(),
-                        "card_type": resp.card_type.value,
-                    },
-                )
-                resp.session_id = session_id
 
         logger.info(
             "ocr_extracted",
@@ -153,11 +134,10 @@ class VerificationService:
         self,
         face_bytes: bytes,
         request_id: str,
-        card_bytes: bytes | None = None,
-        session_id: str | None = None,
+        card_bytes: bytes,
     ) -> VerifyFaceResponse:
         selfie_bgr = decode_and_validate_image(face_bytes, self._c.settings, "face_image")
-        portrait = self._resolve_portrait(card_bytes=card_bytes, session_id=session_id)
+        portrait = self._extract_portrait_from_card_bytes(card_bytes)
         resp = self._c.face_pipeline.verify_selfie(selfie_bgr, portrait, request_id=request_id)
         logger.info(
             "face_verified",
@@ -183,11 +163,10 @@ class VerificationService:
         self,
         video_bytes: bytes,
         request_id: str,
-        card_bytes: bytes | None = None,
-        session_id: str | None = None,
+        card_bytes: bytes,
         challenge_token: str | None = None,
     ) -> VerifyVideoResponse:
-        portrait = self._resolve_portrait(card_bytes=card_bytes, session_id=session_id)
+        portrait = self._extract_portrait_from_card_bytes(card_bytes)
         with self._c.storage.managed_video_file(video_bytes, self._c.settings) as (video_path, meta):
             resp = self._c.video_pipeline.verify_video(
                 video_path=video_path,
@@ -213,14 +192,35 @@ class VerificationService:
         face_bytes: bytes,
         video_bytes: bytes,
         request_id: str,
+        ocr_data: OcrDataInput,
         challenge_token: str | None = None,
     ) -> CompleteVerificationResponse:
         card_bgr = decode_and_validate_image(card_bytes, self._c.settings, "national_card_image")
         selfie_bgr = decode_and_validate_image(face_bytes, self._c.settings, "face_image")
 
-        ocr_res = self._c.ocr_pipeline.process(card_bgr, request_id=request_id)
+        loc = localize_and_dewarp_card(card_bgr)
+        orient = correct_card_orientation(loc.warped_bgr, self._c.face_detector)
+        upright_card_bgr = orient.upright_bgr
         portrait = self._c.face_pipeline.extract_card_portrait(
-            ocr_res.upright_card_bgr, already_upright=True
+            upright_card_bgr, already_upright=True
+        )
+        card_type = (
+            ocr_data.card_type
+            if ocr_data.card_type is not None
+            else classify_card_visual(upright_card_bgr).card_type
+        )
+        ocr_resp = build_validated_extract_response(
+            request_id=request_id,
+            card_type=card_type,
+            orientation_deg=orient.rotation_ccw_deg,
+            portrait_detected=portrait is not None,
+            raw_national_id=ocr_data.national_id,
+            raw_first_name=ocr_data.first_name,
+            raw_last_name=ocr_data.last_name,
+            raw_father_name=ocr_data.father_name,
+            raw_birth_date=ocr_data.birth_date,
+            strip_non_persian_names=False,
+            emit_unknown_card_error=False,
         )
         face_resp = self._c.face_pipeline.verify_selfie(selfie_bgr, portrait, request_id=request_id)
 
@@ -234,12 +234,12 @@ class VerificationService:
             )
 
         all_errors: list[ErrorDetail] = [
-            *ocr_res.response.errors,
+            *ocr_resp.errors,
             *face_resp.errors,
             *video_resp.errors,
         ]
         overall, verified, manual_review = _compute_overall_decision(
-            ocr_res.response, face_resp, video_resp
+            ocr_resp, face_resp, video_resp
         )
         logger.info(
             "complete_verification_finished",
@@ -253,72 +253,15 @@ class VerificationService:
             overall_status=overall,
             verified=verified,
             manual_review_required=manual_review,
-            ocr=ocr_res.response,
+            ocr=ocr_resp,
             face_verification=face_resp,
             video_verification=video_resp,
             errors=all_errors,
         )
 
-    def save_job_pending(self, job_id: str) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        self._c.store.save_job(
-            job_id,
-            {
-                "job_id": job_id,
-                "status": "PENDING",
-                "created_at": now,
-                "updated_at": now,
-                "result": None,
-                "errors": [],
-            },
-        )
-
-    def save_job_completed(self, job_id: str, result_model: Any, created_at: str | None = None) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        self._c.store.save_job(
-            job_id,
-            {
-                "job_id": job_id,
-                "status": "COMPLETED",
-                "created_at": created_at or now,
-                "updated_at": now,
-                "result": result_model.model_dump(mode="json"),
-                "errors": [],
-            },
-        )
-
-    def save_job_failed(self, job_id: str, error: ErrorDetail, created_at: str | None = None) -> None:
-        now = datetime.now(timezone.utc).isoformat()
-        self._c.store.save_job(
-            job_id,
-            {
-                "job_id": job_id,
-                "status": "FAILED",
-                "created_at": created_at or now,
-                "updated_at": now,
-                "result": None,
-                "errors": [error.model_dump(mode="json")],
-            },
-        )
-
-    def _resolve_portrait(
-        self,
-        card_bytes: bytes | None,
-        session_id: str | None,
-    ) -> CardPortraitEmbedding | None:
-        if session_id:
-            sess = self._c.store.get_verification_session(session_id)
-            emb = np.asarray(sess["portrait_embedding"], dtype=np.float32)
-            qual = FaceQualityMetrics(**sess["portrait_quality"])
-            return CardPortraitEmbedding(
-                embedding=emb,
-                quality=qual,
-                upright_card_bgr=np.zeros((1, 1, 3), dtype=np.uint8),
-            )
-        if card_bytes is not None:
-            card_bgr = decode_and_validate_image(card_bytes, self._c.settings, "national_card_image")
-            return self._c.face_pipeline.extract_card_portrait(card_bgr, already_upright=False)
-        return None
+    def _extract_portrait_from_card_bytes(self, card_bytes: bytes) -> CardPortraitEmbedding | None:
+        card_bgr = decode_and_validate_image(card_bytes, self._c.settings, "national_card_image")
+        return self._c.face_pipeline.extract_card_portrait(card_bgr, already_upright=False)
 
 
 def _compute_overall_decision(

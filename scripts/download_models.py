@@ -5,10 +5,17 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import urllib.request
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from id_verification.core.runtime import configure_cpu_env  # noqa: E402
 
 DIRECT_DOWNLOADS: dict[str, tuple[str, int]] = {
     "face_detection_yunet_2023mar.onnx": (
@@ -85,6 +92,7 @@ def warmup_easyocr(easyocr_dir: str | None) -> None:
 
 
 def main() -> None:
+    configure_cpu_env()
     parser = argparse.ArgumentParser(description="Download offline model weights.")
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
     parser.add_argument("--easyocr-dir", type=str, default=None)

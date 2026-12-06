@@ -10,7 +10,6 @@ import numpy as np
 from id_verification.config import Settings
 from id_verification.core.exceptions import ChallengeError
 from id_verification.core.security import ChallengeTokenManager
-from id_verification.core.session_store import EphemeralStore
 from id_verification.core.storage import ValidatedVideoMetadata
 from id_verification.pipelines.face.detector import (
     DetectedFace,
@@ -66,7 +65,6 @@ class VideoVerificationPipeline:
         passive_antispoof: PassiveAntiSpoofEnsemble,
         active_verifier: MediaPipeActiveLivenessVerifier | None,
         challenge_manager: ChallengeTokenManager,
-        ephemeral_store: EphemeralStore,
     ) -> None:
         self._settings = settings
         self._detector = face_detector
@@ -74,7 +72,6 @@ class VideoVerificationPipeline:
         self._passive = passive_antispoof
         self._active = active_verifier
         self._challenge_mgr = challenge_manager
-        self._store = ephemeral_store
 
     def verify_video(
         self,
@@ -105,8 +102,7 @@ class VideoVerificationPipeline:
             )
         if challenge_token:
             try:
-                nonce, challenge_actions = self._challenge_mgr.verify(challenge_token)
-                self._store.mark_challenge_used(nonce, self._settings.challenge_ttl_seconds)
+                challenge_actions = self._challenge_mgr.consume(challenge_token)
             except ChallengeError as exc:
                 return VerifyVideoResponse(
                     request_id=request_id,

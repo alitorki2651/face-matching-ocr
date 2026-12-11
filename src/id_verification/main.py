@@ -20,7 +20,7 @@ from id_verification.core.exceptions import VerificationError
 from id_verification.core.logging import configure_logging, get_logger
 from id_verification.core.rate_limit import RateLimiter
 from id_verification.core.runtime import enforce_cpu_runtime
-from id_verification.core.security import ChallengeTokenManager, create_debug_bearer_token
+from id_verification.core.security import create_debug_bearer_token
 from id_verification.core.storage import TempStorageManager
 from id_verification.services.verification_service import ServiceContainer, VerificationService
 
@@ -81,10 +81,6 @@ def create_app(
     async def lifespan(app: FastAPI):
         enforce_cpu_runtime()
         storage = TempStorageManager(cfg.temp_dir, ttl_seconds=cfg.temp_file_ttl_seconds)
-        challenge_mgr = ChallengeTokenManager(
-            signing_key=cfg.challenge_signing_key,
-            ttl_seconds=cfg.challenge_ttl_seconds,
-        )
         rate_limiter = RateLimiter(
             max_requests=cfg.rate_limit_requests,
             window_seconds=cfg.rate_limit_window_seconds,
@@ -96,7 +92,6 @@ def create_app(
             container = ServiceContainer.build(
                 settings=cfg,
                 storage=storage,
-                challenge_manager=challenge_mgr,
             )
             verification_service = VerificationService(container)
 

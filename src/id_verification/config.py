@@ -32,8 +32,6 @@ class Settings(BaseSettings):
     api_keys: str = Field(default="dev-local-api-key-change-me")
     jwt_secret_key: str = Field(default="")
     jwt_algorithm: str = "HS256"
-    challenge_signing_key: str = Field(default="dev-challenge-secret-change-me")
-    challenge_ttl_seconds: int = 120
     cors_allowed_origins: str = Field(default="")
 
     # Rate Limiting
@@ -69,8 +67,6 @@ class Settings(BaseSettings):
     liveness_enabled: bool = True
     liveness_passive_threshold: float = 0.55
     liveness_min_temporal_motion: float = 0.0025
-    liveness_require_active_challenge: bool = False
-    liveness_active_mirrored_video: bool = False
     video_min_track_consistency: float = 0.75
 
     @field_validator("temp_dir", "model_dir", mode="before")
@@ -114,7 +110,8 @@ class Settings(BaseSettings):
         if self.jwt_secret_key:
             return self.jwt_secret_key
         if self.is_debug_mode:
-            return hashlib.sha256(f"debug-jwt:{self.challenge_signing_key}".encode()).hexdigest()
+            seed = self.default_api_key or "dev-local-jwt-secret"
+            return hashlib.sha256(f"debug-jwt:{seed}".encode()).hexdigest()
         return ""
 
     @property

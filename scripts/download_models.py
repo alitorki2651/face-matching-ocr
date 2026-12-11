@@ -34,10 +34,6 @@ DIRECT_DOWNLOADS: dict[str, tuple[str, int]] = {
         "https://github.com/yakhyo/face-anti-spoofing/releases/download/weights/MiniFASNetV1SE.onnx",
         500_000,
     ),
-    "face_landmarker.task": (
-        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-        1_000_000,
-    ),
 }
 
 

@@ -24,7 +24,6 @@
 
 - **Passive Anti-Spoofing:** `Silent-Face-Anti-Spoofing` (`MiniFASNetV2` at `2.7x` + `MiniFASNetV1SE` at `4.0x`, **Apache-2.0**, ONNX Runtime). Ultra-lightweight (<5 MB) CPU inference catching printed texture and screen color distortion.
 - **Temporal & Screen Forensics:** Frame-to-frame pixel/face diff + internal landmark variance (`static_frame_detected`), 2D rigid panning vs. 3D perspective variance (`planar_2d_motion_suspected`), and 2D FFT spectral moiré energy (`screen_replay_suspected`).
-- **Active Challenge Liveness:** Google **MediaPipe `FaceLandmarker`** (478 3D landmarks, **Apache-2.0**) evaluating EAR blink recovery curves and `solvePnP` yaw/pitch trajectories against unpredictable single-use tokens.
 
 ## 4. Infrastructure Sizing & Calibration Notes
 

@@ -9,8 +9,6 @@ import pytest
 from tests.conftest import write_mp4_bytes
 
 from id_verification.config import Settings
-from id_verification.core.exceptions import VerificationError
-from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import TempStorageManager
 from id_verification.schemas.common import (
     CardType,
@@ -44,8 +42,7 @@ def real_service(project_root: Path, tmp_path_factory: pytest.TempPathFactory) -
         temp_dir=tmp_path_factory.mktemp("real_tmp"),
     )
     storage = TempStorageManager(cfg.temp_dir)
-    chal = ChallengeTokenManager(cfg.challenge_signing_key)
-    container = ServiceContainer.build(cfg, storage, chal)
+    container = ServiceContainer.build(cfg, storage)
     return VerificationService(container)
 
 
@@ -117,6 +114,7 @@ def test_real_live_video_verified_and_static_spoof_rejected(
     assert res_live.verified is True
     assert res_live.liveness_passed is True
     assert res_live.status == VideoVerificationStatus.VERIFIED
+    assert not hasattr(res_live, "challenge_verified")
 
     # Synthetic static photo attack repeating self1.jpg across frames
     self1 = cv2.imread(str(project_root / "example_self_images" / "self1.jpg"))
@@ -182,15 +180,10 @@ def test_real_service_with_liveness_disabled_skips_models_and_checks(
         liveness_enabled=False,
     )
     storage = TempStorageManager(cfg.temp_dir)
-    chal = ChallengeTokenManager(cfg.challenge_signing_key)
-    container = ServiceContainer.build(cfg, storage, chal)
+    container = ServiceContainer.build(cfg, storage)
     assert container.video_pipeline._passive is None
-    assert container.video_pipeline._active is None
 
     service = VerificationService(container)
-    with pytest.raises(VerificationError) as exc_info:
-        service.issue_liveness_challenge()
-    assert exc_info.value.code == "LIVENESS_DISABLED"
 
     smart_card = (project_root / "example_national_cards" / "nationalCard1.jpg").read_bytes()
     selfie_1 = (project_root / "example_self_images" / "self1.jpg").read_bytes()

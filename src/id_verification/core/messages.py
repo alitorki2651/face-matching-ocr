@@ -17,7 +17,6 @@ FIELD_LABELS_FA: dict[str, str] = {
     "last_name": "نام خانوادگی",
     "father_name": "نام پدر",
     "birth_date": "تاریخ تولد",
-    "challenge_token": "توکن چالش",
 }
 
 NATIONAL_ID_REASONS_FA: dict[str, str] = {
@@ -33,16 +32,6 @@ BIRTH_DATE_REASONS_FA: dict[str, str] = {
     "UNPARSEABLE_DATE": "فرمت تاریخ قابل تشخیص نیست",
     "YEAR_OUT_OF_RANGE": "سال در بازه مجاز نیست",
     "INVALID_JALALI_DATE": "تاریخ شمسی نامعتبر است",
-}
-
-CHALLENGE_FAILURE_REASONS_FA: dict[str, str] = {
-    "ACTIVE_LIVENESS_MODEL_UNAVAILABLE": "مدل تشخیص زنده بودن فعال در دسترس نیست",
-    "INSUFFICIENT_LANDMARK_FRAMES": "تعداد فریم‌های دارای نقاط چهره کافی نیست",
-    "CHALLENGE_BLINK_NOT_DETECTED": "پلک زدن تشخیص داده نشد",
-    "CHALLENGE_TURN_LEFT_NOT_DETECTED": "چرخش سر به چپ تشخیص داده نشد",
-    "CHALLENGE_TURN_RIGHT_NOT_DETECTED": "چرخش سر به راست تشخیص داده نشد",
-    "CHALLENGE_LOOK_UP_NOT_DETECTED": "نگاه به بالا تشخیص داده نشد",
-    "CHALLENGE_LOOK_DOWN_NOT_DETECTED": "نگاه به پایین تشخیص داده نشد",
 }
 
 
@@ -90,42 +79,6 @@ ERROR_CATALOG: dict[str, BilingualTemplate] = {
         code="RATE_LIMIT_EXCEEDED",
         en="Rate limit exceeded. Retry after {retry_after_seconds} seconds.",
         fa="تعداد درخواست‌ها از حد مجاز فراتر رفته است. لطفاً پس از {retry_after_seconds} ثانیه دوباره تلاش کنید.",
-    ),
-    # Active liveness challenges
-    "CHALLENGE_REPLAYED": BilingualTemplate(
-        code="CHALLENGE_REPLAYED",
-        en="Challenge token has already been used.",
-        fa="توکن چالش قبلاً استفاده شده است.",
-    ),
-    "CHALLENGE_EXPIRED": BilingualTemplate(
-        code="CHALLENGE_EXPIRED",
-        en="Liveness challenge token has expired.",
-        fa="توکن چالش تشخیص زنده بودن منقضی شده است.",
-    ),
-    "CHALLENGE_INVALID_TOKEN": BilingualTemplate(
-        code="CHALLENGE_INVALID",
-        en="Invalid liveness challenge token.",
-        fa="توکن چالش تشخیص زنده بودن نامعتبر است.",
-    ),
-    "CHALLENGE_MALFORMED_TOKEN": BilingualTemplate(
-        code="CHALLENGE_INVALID",
-        en="Malformed liveness challenge token.",
-        fa="ساختار توکن چالش تشخیص زنده بودن نامعتبر است.",
-    ),
-    "CHALLENGE_UNSUPPORTED_ACTION": BilingualTemplate(
-        code="CHALLENGE_INVALID",
-        en="Unsupported action in challenge token.",
-        fa="اقدام پشتیبانی‌نشده در توکن چالش وجود دارد.",
-    ),
-    "CHALLENGE_TOKEN_REQUIRED": BilingualTemplate(
-        code="CHALLENGE_TOKEN_REQUIRED",
-        en="Active liveness challenge token is required by server policy.",
-        fa="ارسال توکن چالش زنده بودن فعال طبق سیاست سرور الزامی است.",
-    ),
-    "LIVENESS_DISABLED": BilingualTemplate(
-        code="LIVENESS_DISABLED",
-        en="Liveness detection is disabled in server configuration.",
-        fa="تشخیص زنده بودن در پیکربندی سرور غیرفعال است.",
     ),
     # Upload & media validation
     "FILE_TOO_LARGE_UPLOAD": BilingualTemplate(
@@ -321,11 +274,6 @@ ERROR_CATALOG: dict[str, BilingualTemplate] = {
         en="Face identity changed or became unstable during video (consistency={consistency:.2f}).",
         fa="هویت چهره در طول ویدئو تغییر کرد یا ناپایدار شد (پایداری={consistency:.2f}).",
     ),
-    "ACTIVE_CHALLENGE_FAILED": BilingualTemplate(
-        code="ACTIVE_CHALLENGE_FAILED",
-        en="Requested liveness actions were not completed ({failures_en}).",
-        fa="اقدامات درخواستی تشخیص زنده بودن تکمیل نشد ({failures_fa}).",
-    ),
     "TRACKING_INCONCLUSIVE": BilingualTemplate(
         code="TRACKING_INCONCLUSIVE",
         en="Could not maintain continuous face tracking across the video.",
@@ -347,11 +295,6 @@ ERROR_CATALOG: dict[str, BilingualTemplate] = {
 def get_field_label_fa(field_name: str) -> str:
     """Return a natural Persian label for an API field name."""
     return FIELD_LABELS_FA.get(field_name, field_name)
-
-
-def get_challenge_failure_fa(code: str) -> str:
-    """Return a Persian description for an active liveness failure code."""
-    return CHALLENGE_FAILURE_REASONS_FA.get(code, code)
 
 
 def get_bilingual_error(template_key: str, **kwargs: Any) -> tuple[str, str, str]:

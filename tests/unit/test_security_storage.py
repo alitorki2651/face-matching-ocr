@@ -1,4 +1,4 @@
-"""Unit tests for authentication, challenge replay guard, rate limiting, PII log redaction, and temp storage."""
+"""Unit tests for authentication, rate limiting, PII log redaction, and temp storage."""
 
 from __future__ import annotations
 
@@ -14,16 +14,12 @@ from tests.conftest import encode_jpeg, write_mp4_bytes
 from id_verification.config import Settings
 from id_verification.core.exceptions import (
     AuthenticationError,
-    ChallengeError,
     InvalidFileError,
     RateLimitExceededError,
 )
 from id_verification.core.logging import redact_sensitive_processor
 from id_verification.core.rate_limit import RateLimiter
-from id_verification.core.security import (
-    ChallengeTokenManager,
-    verify_api_credentials,
-)
+from id_verification.core.security import verify_api_credentials
 from id_verification.core.storage import TempStorageManager, decode_and_validate_image
 
 
@@ -48,30 +44,6 @@ def test_api_credentials_api_key_and_jwt(test_settings: Settings) -> None:
         verify_api_credentials(None, None, test_settings)
     assert missing_exc.value.message_en.strip()
     assert missing_exc.value.message_fa.strip()
-
-
-def test_challenge_token_unpredictable_and_single_use(test_settings: Settings) -> None:
-    mgr = ChallengeTokenManager(test_settings.challenge_signing_key, ttl_seconds=60)
-
-    issued = mgr.issue(num_actions=2)
-    assert len(issued.challenges) == 2
-    assert len(issued.challenges_fa) == 2
-    assert len(issued.instructions_en) == 2
-    assert len(issued.instructions_fa) == 2
-    assert all(isinstance(en, str) and en.strip() for en in issued.instructions_en)
-    assert all(isinstance(fa, str) and fa.strip() for fa in issued.challenges_fa)
-    assert all(isinstance(fa, str) and fa.strip() for fa in issued.instructions_fa)
-
-    _nonce, parsed_actions = mgr.verify(issued.challenge_token)
-    assert parsed_actions == issued.challenges
-
-    consumed_actions = mgr.consume(issued.challenge_token)
-    assert consumed_actions == issued.challenges
-    with pytest.raises(ChallengeError) as replay_exc:
-        mgr.consume(issued.challenge_token)
-    assert replay_exc.value.code == "CHALLENGE_REPLAYED"
-    assert replay_exc.value.message_en.strip()
-    assert replay_exc.value.message_fa.strip()
 
 
 def test_rate_limiter_enforces_limit() -> None:

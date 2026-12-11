@@ -1,10 +1,10 @@
-"""National ID OCR, face verification, liveness challenge, and video verification routes."""
+"""National ID OCR, face verification, and video verification routes."""
 
 from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import BeforeValidator
@@ -20,7 +20,7 @@ from id_verification.schemas.common import CardType
 from id_verification.schemas.face import VerifyFaceResponse
 from id_verification.schemas.ocr import ExtractResponse, OcrDataInput
 from id_verification.schemas.verification import CompleteVerificationResponse
-from id_verification.schemas.video import ChallengeResponse, VerifyVideoResponse
+from id_verification.schemas.video import VerifyVideoResponse
 
 router = APIRouter(prefix="/api/v1/national-id", tags=["national-id"])
 
@@ -75,15 +75,6 @@ async def verify_face(
     )
 
 
-@router.post("/liveness/challenge", response_model=ChallengeResponse)
-async def create_liveness_challenge(
-    _client: AuthenticatedClient,
-    service: ServiceDep,
-    num_actions: Annotated[int, Query(ge=1, le=4)] = 2,
-) -> ChallengeResponse:
-    return service.issue_liveness_challenge(num_actions=num_actions)
-
-
 @router.post("/verify-video", response_model=VerifyVideoResponse)
 async def verify_video(
     _client: AuthenticatedClient,
@@ -92,7 +83,6 @@ async def verify_video(
     settings: SettingsDep,
     face_video: Annotated[UploadFile, File(...)],
     national_card_image: Annotated[UploadFile, File(...)],
-    challenge_token: OptionalTextForm = None,
 ) -> VerifyVideoResponse:
     video_bytes = await read_upload_bounded(face_video, settings.max_video_bytes, "face_video")
     card_bytes = await read_upload_bounded(
@@ -103,7 +93,6 @@ async def verify_video(
         video_bytes=video_bytes,
         request_id=request_id,
         card_bytes=card_bytes,
-        challenge_token=challenge_token,
     )
 
 
@@ -127,7 +116,6 @@ async def verify_complete_identity(
         ),
     ] = None,
     card_type: OptionalCardTypeForm = None,
-    challenge_token: OptionalTextForm = None,
 ) -> CompleteVerificationResponse:
     if face_video is None and settings.liveness_enabled:
         raise RequestValidationError(
@@ -164,5 +152,4 @@ async def verify_complete_identity(
         video_bytes=video_bytes,
         request_id=request_id,
         ocr_data=ocr_data,
-        challenge_token=challenge_token,
     )

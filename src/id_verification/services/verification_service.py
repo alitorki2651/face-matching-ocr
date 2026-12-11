@@ -5,10 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from id_verification.config import Settings
-from id_verification.core.exceptions import VerificationError
 from id_verification.core.logging import get_logger
 from id_verification.core.runtime import enforce_cpu_runtime
-from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import (
     TempStorageManager,
     decode_and_validate_image,
@@ -24,7 +22,6 @@ from id_verification.pipelines.card.pipeline import (
 from id_verification.pipelines.face.detector import YuNetFaceDetector
 from id_verification.pipelines.face.embedder import AuraFaceEmbedder
 from id_verification.pipelines.face.verifier import CardPortraitEmbedding, FaceVerificationPipeline
-from id_verification.pipelines.liveness.active import MediaPipeActiveLivenessVerifier
 from id_verification.pipelines.liveness.passive import PassiveAntiSpoofEnsemble
 from id_verification.pipelines.liveness.pipeline import VideoVerificationPipeline
 from id_verification.schemas.common import (
@@ -37,7 +34,7 @@ from id_verification.schemas.common import (
 from id_verification.schemas.face import VerifyFaceResponse
 from id_verification.schemas.ocr import ExtractResponse, OcrDataInput
 from id_verification.schemas.verification import CompleteVerificationResponse
-from id_verification.schemas.video import ChallengeResponse, VerifyVideoResponse
+from id_verification.schemas.video import VerifyVideoResponse
 
 logger = get_logger(__name__)
 
@@ -48,7 +45,6 @@ class ServiceContainer:
 
     settings: Settings
     storage: TempStorageManager
-    challenge_manager: ChallengeTokenManager
     face_detector: YuNetFaceDetector
     face_embedder: AuraFaceEmbedder
     ocr_pipeline: NationalCardOcrPipeline
@@ -60,7 +56,6 @@ class ServiceContainer:
         cls,
         settings: Settings,
         storage: TempStorageManager,
-        challenge_manager: ChallengeTokenManager,
     ) -> ServiceContainer:
         enforce_cpu_runtime()
         model_dir = settings.model_dir
@@ -82,16 +77,6 @@ class ServiceContainer:
             if settings.liveness_enabled
             else None
         )
-        landmarker_path = model_dir / "face_landmarker.task"
-        active_verifier = (
-            MediaPipeActiveLivenessVerifier(
-                landmarker_path,
-                mirrored_video=settings.liveness_active_mirrored_video,
-            )
-            if settings.liveness_enabled and landmarker_path.exists()
-            else None
-        )
-
         ocr_pipeline = NationalCardOcrPipeline(settings, face_detector, ocr_engine)
         face_pipeline = FaceVerificationPipeline(settings, face_detector, face_embedder)
         video_pipeline = VideoVerificationPipeline(
@@ -99,13 +84,10 @@ class ServiceContainer:
             face_detector=face_detector,
             face_embedder=face_embedder,
             passive_antispoof=passive_antispoof,
-            active_verifier=active_verifier,
-            challenge_manager=challenge_manager,
         )
         return cls(
             settings=settings,
             storage=storage,
-            challenge_manager=challenge_manager,
             face_detector=face_detector,
             face_embedder=face_embedder,
             ocr_pipeline=ocr_pipeline,
@@ -158,25 +140,11 @@ class VerificationService:
         )
         return resp
 
-    def issue_liveness_challenge(self, num_actions: int = 2) -> ChallengeResponse:
-        if not self._c.settings.liveness_enabled:
-            raise VerificationError.from_template("LIVENESS_DISABLED", status_code=400)
-        issued = self._c.challenge_manager.issue(num_actions=num_actions)
-        return ChallengeResponse(
-            challenge_token=issued.challenge_token,
-            challenges=issued.challenges,
-            challenges_fa=issued.challenges_fa,
-            expires_at=issued.expires_at,
-            instructions_en=issued.instructions_en,
-            instructions_fa=issued.instructions_fa,
-        )
-
     def verify_video(
         self,
         video_bytes: bytes,
         request_id: str,
         card_bytes: bytes,
-        challenge_token: str | None = None,
     ) -> VerifyVideoResponse:
         portrait = self._extract_portrait_from_card_bytes(card_bytes)
         with self._c.storage.managed_video_file(video_bytes, self._c.settings) as (video_path, meta):
@@ -185,7 +153,6 @@ class VerificationService:
                 metadata=meta,
                 portrait=portrait,
                 request_id=request_id,
-                challenge_token=challenge_token,
             )
         logger.info(
             "video_verified",
@@ -206,7 +173,6 @@ class VerificationService:
         video_bytes: bytes | None,
         request_id: str,
         ocr_data: OcrDataInput,
-        challenge_token: str | None = None,
     ) -> CompleteVerificationResponse:
         card_bgr = decode_and_validate_image(card_bytes, self._c.settings, "national_card_image")
         selfie_bgr = decode_and_validate_image(face_bytes, self._c.settings, "face_image")
@@ -249,7 +215,6 @@ class VerificationService:
                     metadata=meta,
                     portrait=portrait,
                     request_id=request_id,
-                    challenge_token=challenge_token,
                 )
         elif liveness_enabled:
             raise ValueError("video_bytes is required when liveness_enabled is True.")

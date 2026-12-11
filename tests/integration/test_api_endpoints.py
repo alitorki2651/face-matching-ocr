@@ -7,14 +7,10 @@ from fastapi.testclient import TestClient
 from tests.conftest import encode_jpeg, write_mp4_bytes
 
 from id_verification.config import Settings
-from id_verification.core.exceptions import ChallengeError, VerificationError
-from id_verification.core.security import ChallengeTokenManager
 from id_verification.main import create_app
 from id_verification.pipelines.card.pipeline import build_validated_extract_response
 from id_verification.schemas.common import (
     CardType,
-    ChallengeAction,
-    ErrorDetail,
     ExtractionStatus,
     FaceVerificationStatus,
     VideoVerificationStatus,
@@ -27,13 +23,12 @@ from id_verification.schemas.ocr import (
     OriginalFieldValues,
 )
 from id_verification.schemas.verification import CompleteVerificationResponse
-from id_verification.schemas.video import ChallengeResponse, SpoofSignals, VerifyVideoResponse
+from id_verification.schemas.video import SpoofSignals, VerifyVideoResponse
 from id_verification.services.verification_service import _compute_overall_decision
 
 
 class _StubService:
-    def __init__(self, challenge_mgr: ChallengeTokenManager, settings: Settings) -> None:
-        self._chal = challenge_mgr
+    def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
     def extract_national_id(self, card_bytes: bytes, request_id: str) -> ExtractResponse:
@@ -75,25 +70,11 @@ class _StubService:
             status=FaceVerificationStatus.VERIFIED,
         )
 
-    def issue_liveness_challenge(self, num_actions: int = 2) -> ChallengeResponse:
-        if not self._settings.liveness_enabled:
-            raise VerificationError.from_template("LIVENESS_DISABLED", status_code=400)
-        issued = self._chal.issue(num_actions=num_actions)
-        return ChallengeResponse(
-            challenge_token=issued.challenge_token,
-            challenges=issued.challenges,
-            challenges_fa=issued.challenges_fa,
-            expires_at=issued.expires_at,
-            instructions_en=issued.instructions_en,
-            instructions_fa=issued.instructions_fa,
-        )
-
     def verify_video(
         self,
         video_bytes: bytes,
         request_id: str,
         card_bytes: bytes,
-        challenge_token: str | None = None,
     ) -> VerifyVideoResponse:
         if not self._settings.liveness_enabled:
             return VerifyVideoResponse(
@@ -104,28 +85,9 @@ class _StubService:
                 liveness_enabled=False,
                 liveness_score=0.0,
                 liveness_passed=False,
-                challenge_verified=None,
                 spoof_signals=SpoofSignals(tracking_consistent=True, tracking_consistency_ratio=1.0),
                 status=VideoVerificationStatus.VERIFIED,
             )
-        if challenge_token:
-            try:
-                self._chal.consume(challenge_token)
-            except ChallengeError as exc:
-                return VerifyVideoResponse(
-                    request_id=request_id,
-                    verified=False,
-                    threshold=0.40,
-                    status=VideoVerificationStatus.LIVENESS_FAILED,
-                    errors=[
-                        ErrorDetail(
-                            code=exc.code,
-                            field="challenge_token",
-                            message_en=exc.message_en,
-                            message_fa=exc.message_fa,
-                        )
-                    ],
-                )
         return VerifyVideoResponse(
             request_id=request_id,
             verified=True,
@@ -133,7 +95,6 @@ class _StubService:
             threshold=0.40,
             liveness_score=0.88,
             liveness_passed=True,
-            challenge_verified=True if challenge_token else None,
             spoof_signals=SpoofSignals(passive_liveness_score=0.88, tracking_consistency_ratio=1.0),
             status=VideoVerificationStatus.VERIFIED,
         )
@@ -145,7 +106,6 @@ class _StubService:
         video_bytes: bytes | None,
         request_id: str,
         ocr_data: OcrDataInput,
-        challenge_token: str | None = None,
     ) -> CompleteVerificationResponse:
         ocr = build_validated_extract_response(
             request_id=request_id,
@@ -162,9 +122,7 @@ class _StubService:
         )
         face = self.verify_face(face_bytes, request_id, card_bytes=card_bytes)
         vid = (
-            self.verify_video(
-                video_bytes, request_id, card_bytes=card_bytes, challenge_token=challenge_token
-            )
+            self.verify_video(video_bytes, request_id, card_bytes=card_bytes)
             if video_bytes is not None
             else None
         )
@@ -187,8 +145,7 @@ class _StubService:
 
 
 def _make_stub_client(test_settings: Settings) -> TestClient:
-    chal = ChallengeTokenManager(test_settings.challenge_signing_key)
-    stub = _StubService(chal, test_settings)
+    stub = _StubService(test_settings)
     app = create_app(settings=test_settings, service_override=stub)
     return TestClient(app)
 
@@ -255,18 +212,8 @@ def test_stateless_extract_face_video_and_complete_verify_flow(test_settings: Se
         assert r_face.status_code == 200
         assert r_face.json()["status"] == "VERIFIED"
 
-        # 3. Issue liveness challenge and verify video synchronously with card upload
-        r_chal = client.post("/api/v1/national-id/liveness/challenge?num_actions=2", headers=headers)
-        assert r_chal.status_code == 200
-        chal_json = r_chal.json()
-        chal_token = chal_json["challenge_token"]
-        assert all(c in [a.value for a in ChallengeAction] for c in chal_json["challenges"])
-        assert "instructions" not in chal_json
-        assert len(chal_json["challenges_fa"]) == len(chal_json["challenges"])
-        assert len(chal_json["instructions_fa"]) == len(chal_json["instructions_en"])
-        assert all(isinstance(item, str) and item.strip() for item in chal_json["instructions_en"])
-        assert all(isinstance(item, str) and item.strip() for item in chal_json["challenges_fa"])
-        assert all(isinstance(item, str) and item.strip() for item in chal_json["instructions_fa"])
+        # 3. Challenge route is removed; verify video directly without challenge token or expiry
+        assert client.post("/api/v1/national-id/liveness/challenge", headers=headers).status_code == 404
 
         r_vid = client.post(
             "/api/v1/national-id/verify-video",
@@ -275,28 +222,12 @@ def test_stateless_extract_face_video_and_complete_verify_flow(test_settings: Se
                 "face_video": ("vid.mp4", vid_bytes, "video/mp4"),
                 "national_card_image": ("card.jpg", img_bytes, "image/jpeg"),
             },
-            data={"challenge_token": chal_token},
         )
         assert r_vid.status_code == 200
-        assert r_vid.json()["status"] == "VERIFIED"
-
-        # Challenge replay must be rejected in memory
-        r_vid_replay = client.post(
-            "/api/v1/national-id/verify-video",
-            headers=headers,
-            files={
-                "face_video": ("vid.mp4", vid_bytes, "video/mp4"),
-                "national_card_image": ("card.jpg", img_bytes, "image/jpeg"),
-            },
-            data={"challenge_token": chal_token},
-        )
-        assert r_vid_replay.status_code == 200
-        replay_json = r_vid_replay.json()
-        assert replay_json["status"] == "LIVENESS_FAILED"
-        assert replay_json["errors"][0]["code"] == "CHALLENGE_REPLAYED"
-        assert "message" not in replay_json["errors"][0]
-        assert replay_json["errors"][0]["message_en"].strip()
-        assert replay_json["errors"][0]["message_fa"].strip()
+        vid_json = r_vid.json()
+        assert vid_json["status"] == "VERIFIED"
+        assert vid_json["liveness_passed"] is True
+        assert "challenge_verified" not in vid_json
 
         # 4. Complete verification accepts OCR fields directly from request
         r_verify = client.post(
@@ -395,12 +326,6 @@ def test_liveness_disabled_config_endpoints(test_settings: Settings) -> None:
     headers = {"X-API-Key": "test-api-key"}
 
     with _make_stub_client(disabled_cfg) as client:
-        r_chal = client.post("/api/v1/national-id/liveness/challenge", headers=headers)
-        assert r_chal.status_code == 400
-        chal_err = r_chal.json()
-        assert chal_err["code"] == "LIVENESS_DISABLED"
-        assert chal_err["message_en"].strip() and chal_err["message_fa"].strip()
-
         r_vid = client.post(
             "/api/v1/national-id/verify-video",
             headers=headers,
@@ -466,11 +391,13 @@ def test_liveness_disabled_config_endpoints(test_settings: Settings) -> None:
 
 def test_rate_limit_blocks_excess_requests(test_settings: Settings) -> None:
     tight = test_settings.model_copy(update={"rate_limit_requests": 2, "rate_limit_window_seconds": 60})
+    img_bytes = encode_jpeg(np.full((128, 128, 3), 200, dtype=np.uint8))
     headers = {"X-API-Key": "test-api-key"}
+    files = {"national_card_image": ("card.jpg", img_bytes, "image/jpeg")}
     with _make_stub_client(tight) as client:
-        assert client.post("/api/v1/national-id/liveness/challenge", headers=headers).status_code == 200
-        assert client.post("/api/v1/national-id/liveness/challenge", headers=headers).status_code == 200
-        limited = client.post("/api/v1/national-id/liveness/challenge", headers=headers)
+        assert client.post("/api/v1/national-id/extract", headers=headers, files=files).status_code == 200
+        assert client.post("/api/v1/national-id/extract", headers=headers, files=files).status_code == 200
+        limited = client.post("/api/v1/national-id/extract", headers=headers, files=files)
         assert limited.status_code == 429
         limited_json = limited.json()
         assert limited_json["code"] == "RATE_LIMIT_EXCEEDED"
@@ -588,10 +515,12 @@ def test_runner_build_launch_spec_debug_and_no_debug() -> None:
 
 def test_http_errors_return_bilingual_fields(test_settings: Settings) -> None:
     tiny_limit_cfg = test_settings.model_copy(update={"max_image_bytes": 1024})
+    img_bytes = encode_jpeg(np.full((128, 128, 3), 200, dtype=np.uint8))
     with _make_stub_client(tiny_limit_cfg) as client:
         bad_key = client.post(
-            "/api/v1/national-id/liveness/challenge",
+            "/api/v1/national-id/extract",
             headers={"X-API-Key": "invalid-key"},
+            files={"national_card_image": ("card.jpg", img_bytes, "image/jpeg")},
         )
         assert bad_key.status_code == 401
         bad_key_json = bad_key.json()
@@ -600,8 +529,9 @@ def test_http_errors_return_bilingual_fields(test_settings: Settings) -> None:
         assert bad_key_json["message_en"].strip() and bad_key_json["message_fa"].strip()
 
         bad_bearer = client.post(
-            "/api/v1/national-id/liveness/challenge",
+            "/api/v1/national-id/extract",
             headers={"Authorization": "Bearer not-a-jwt"},
+            files={"national_card_image": ("card.jpg", img_bytes, "image/jpeg")},
         )
         assert bad_bearer.status_code == 401
         bad_bearer_json = bad_bearer.json()

@@ -14,9 +14,8 @@ This guide provides everything an external application (backend service, KYC orc
    - [Health Probes](#51-health-probes)
    - [Extract National ID Information (`POST /api/v1/national-id/extract`)](#52-extract-national-id-information)
    - [Verify Face Image (`POST /api/v1/national-id/verify-face`)](#53-verify-face-image)
-   - [Issue Active Liveness Challenge (`POST /api/v1/national-id/liveness/challenge`)](#54-issue-active-liveness-challenge)
-   - [Verify Face Video & Liveness (`POST /api/v1/national-id/verify-video`)](#55-verify-face-video--liveness)
-   - [Complete Identity Verification (`POST /api/v1/national-id/verify`)](#56-complete-identity-verification)
+   - [Verify Face Video & Liveness (`POST /api/v1/national-id/verify-video`)](#54-verify-face-video--liveness)
+   - [Complete Identity Verification (`POST /api/v1/national-id/verify`)](#55-complete-identity-verification)
 6. [Decision Logic & Thresholds](#6-decision-logic--thresholds)
 7. [Error Handling & Bilingual Error Catalog](#7-error-handling--bilingual-error-catalog)
 8. [Client Integration Examples](#8-client-integration-examples)
@@ -34,7 +33,7 @@ The service exposes a **stateless, synchronous HTTP/REST API** (default port `90
 - **No Duplicate OCR Cost in `/verify`:** The complete verification endpoint (`POST /api/v1/national-id/verify`) accepts the caller-supplied/user-confirmed OCR text fields (`national_id`, `first_name`, `last_name`, `father_name`, `birth_date`, optional `card_type`) instead of re-running OCR on the card image.
 - **Dual Card Format Support:** Automatically handles both **New Smart National ID Cards (`new_smart` / کارت هوشمند ملی)** and **Old Laminated National ID Cards (`old_paper` / کارت شناسائی ملی)**, including automatic boundary dewarping and 4-way visual orientation correction (`0°`, `90°`, `180°`, `270°`).
 - **Separate Calibration Scores:** OCR confidences, face similarity scores, and liveness signals are never blended into an opaque score; all metrics are returned separately alongside explicit status enums.
-- **Bilingual Error & Challenge Messages:** All domain errors and active liveness instructions include both English (`*_en`) and Persian (`*_fa`) fields.
+- **Bilingual Error Messages:** All domain errors include both English (`message_en`) and Persian (`message_fa`) fields.
 - **Server-to-Server Recommended:** Keep API keys and JWT signing secrets on your backend/BFF; do not embed service credentials in public browser or mobile clients.
 - **Security Headers on All Responses:** Every response automatically sets:
   - `X-Content-Type-Options: nosniff`
@@ -74,7 +73,7 @@ Send **one** of the following headers on every `/api/v1/national-id/*` request:
 - You may pass an optional `X-Request-ID: <your-correlation-id>` header on any request.
 - If provided (and non-whitespace), the service echoes it back in the `request_id` response field and logs it in redacted JSON audit logs.
 - If omitted, the service generates a 32-character UUID4 hex string.
-- Note: `POST /api/v1/national-id/liveness/challenge` and HTTP error responses (`400`, `401`, `413`, `415`, `429`) do not include a `request_id` field in the JSON body.
+- Note: HTTP error responses (`400`, `401`, `413`, `415`, `429`) do not include a `request_id` field in the JSON body.
 
 ### 2.3 Rate Limiting
 
@@ -93,7 +92,7 @@ Send **one** of the following headers on every `/api/v1/national-id/*` request:
 
 ## 3. Recommended End-to-End Integration Flow
 
-Because OCR is the slowest CPU step (~30–40s on low-core CPU; faster on 8+ vCPU) and users occasionally need to correct an OCR character or retake a blurry card photo, integrate using the following 4-step KYC flow:
+Because OCR is the slowest CPU step (~30–40s on low-core CPU; faster on 8+ vCPU) and users occasionally need to correct an OCR character or retake a blurry card photo, integrate using the following 3-step KYC flow (with no challenge tokens or expiration window required for video verification):
 
 ```mermaid
 sequenceDiagram
@@ -114,13 +113,8 @@ sequenceDiagram
         App-->>User: Confirm selfie quality or ask for retake
     end
 
-    User->>App: 3. Start Video Liveness Step
-    App->>IDSvc: POST /api/v1/national-id/liveness/challenge?num_actions=2
-    IDSvc-->>App: challenge_token (120s TTL, single-use), challenges, instructions_en/fa
-    App-->>User: Show randomized actions (e.g., blink + turn left) & record 2–6s video
-
-    User->>App: 4. Submit Selfie + Video + Confirmed Card Fields
-    App->>IDSvc: POST /api/v1/national-id/verify (images, video, confirmed OCR fields, challenge_token)
+    User->>App: 3. Submit Selfie + Recorded Video + Confirmed Card Fields
+    App->>IDSvc: POST /api/v1/national-id/verify (images, video, confirmed OCR fields)
     IDSvc-->>App: overall_status (VERIFIED | REJECTED | MANUAL_REVIEW), detailed sub-results
     App-->>User: Final KYC outcome (Approved / Rejected / Pending Manual Review)
 ```
@@ -129,22 +123,17 @@ sequenceDiagram
 
 1. **Always inspect JSON status fields — HTTP `200 OK` does NOT mean "verified":**
    - Transport/auth/file errors return `4xx` (`400`, `401`, `413`, `415`, `422`, `429`).
-   - Business/biometric rejections (`FACE_MISMATCH`, `LIVENESS_FAILED`, `CHALLENGE_REPLAYED`, `INVALID_NATIONAL_ID`, `MANUAL_REVIEW`, etc.) return **HTTP `200 OK`** with `verified: false` and structured `status` / `overall_status` / `errors[]`.
+   - Business/biometric rejections (`FACE_MISMATCH`, `LIVENESS_FAILED`, `INVALID_NATIONAL_ID`, `MANUAL_REVIEW`, etc.) return **HTTP `200 OK`** with `verified: false` and structured `status` / `overall_status` / `errors[]`.
 
 2. **Check `portrait_detected` after `/extract`:**
    - If `/extract` returns `portrait_detected: false`, downstream face/video matching will fail with `CARD_PORTRAIT_NOT_DETECTED`. Ask the user to retake a sharper, glare-free photo of the card immediately.
 
-3. **Challenge tokens are single-use and consumed eagerly:**
-   - `challenge_token` has a default TTL of `120` seconds (`CHALLENGE_TTL_SECONDS`) and is protected against replay by an in-memory nonce store (`ChallengeReplayGuard`).
-   - During `/verify-video` and `/verify`, the token is validated and consumed **before** video decoding or portrait checks run. If the request fails later (e.g., `VIDEO_TOO_FEW_FRAMES`, `LIVENESS_FAILED`, `CARD_PORTRAIT_NOT_DETECTED`), that `challenge_token` is **already consumed**. Your client must request a **new** challenge token before retrying.
+3. **Deferred / asynchronous video verification supported:**
+   - Video liveness relies strictly on passive anti-spoofing (`MiniFASNet`) and temporal forensics directly from the uploaded video without challenge tokens or expiration windows, so videos recorded earlier (even hours before verification) can be submitted at any time.
 
-4. **Front-camera video mirroring (`LIVENESS_ACTIVE_MIRRORED_VIDEO`):**
-   - By default (`LIVENESS_ACTIVE_MIRRORED_VIDEO=false`), `turn_left` and `turn_right` expect **un-mirrored** camera frames (turning toward the subject's physical left moves their nose toward image-right).
-   - Many mobile/browser selfie recorders produce horizontally mirrored MP4/WebM streams. Either un-mirror on the client/gateway before upload or set `LIVENESS_ACTIVE_MIRRORED_VIDEO=true` on the service.
-
-5. **Multi-replica deployment note:**
-   - `ChallengeReplayGuard` and `RateLimiter` live in process memory (`Dockerfile` runs `--workers 1`).
-   - If you deploy multiple service replicas behind a load balancer, ensure all replicas share the same `CHALLENGE_SIGNING_KEY`, and use **sticky sessions** (or route a user's `/liveness/challenge` and subsequent `/verify` call to the same replica) if strict cross-replica replay protection is required.
+4. **Multi-replica deployment note:**
+   - `RateLimiter` lives in process memory (`Dockerfile` runs `--workers 1`).
+   - All verification calls are stateless and require no replica affinity for challenge tokens.
 
 ---
 
@@ -181,7 +170,7 @@ All uploaded files are inspected via **magic bytes** (`_detect_mime`), **never**
 | Video quality gates (pipeline) | Mean face width `>= 64` px, mean Laplacian blur `>= max(18.0, 0.6 * FACE_MIN_LAPLACIAN_VAR)` (`21.0` default), mean face brightness `30.0–240.0` | `200` with `VIDEO_QUALITY_INSUFFICIENT` |
 
 **Recommended client capture settings for best pass rates & speed:**
-- **Video:** `480p` or `720p`, `15–30 fps`, `2.5–6.0 seconds` duration, MP4 (H.264) or WebM, front-lit environment, single person centered, performing natural small head movements or requested challenge actions.
+- **Video:** `480p` or `720p`, `15–30 fps`, `2.5–6.0 seconds` duration, MP4 (H.264) or WebM, front-lit environment, single person centered, with natural slight head/facial movement.
 - **Card Photo:** Full card visible, good lighting without glare over the portrait or digits, minimum ~800px card width recommended.
 
 ### 4.3 Caller-Supplied OCR Field Normalization (`/verify`)
@@ -190,7 +179,7 @@ When sending OCR text fields to `POST /api/v1/national-id/verify`:
 - **`national_id`:** Accepts Persian digits (`۰-۹`), Arabic-Indic digits (`٠-٩`), ASCII digits (`0-9`), and hyphenated old-card format (`XXX-XXXXXX-X`). Non-digits are stripped; 8- or 9-digit inputs are left-padded with zeros to 10 digits, then validated against the Iranian Mod-11 checksum and repeated-digit rejection.
 - **`birth_date`:** Accepts Persian, Arabic-Indic, or ASCII digits in `YYYY/MM/DD`, `YYYY-MM-DD`, `YYYY\MM\DD`, `YYYY|MM|DD`, `YYYY.MM.DD`, or compact `YYYYMMDD` (8 digits). Normalized to ASCII `YYYY/MM/DD` (Jalali year must be in `1270..1410` and valid via `jdatetime`).
 - **`first_name`, `last_name`, `father_name`:** Normalized across Arabic/Persian Unicode variants (`ي`→`ی`, `ك`→`ک`, `ة`/`ۀ`→`ه`, ZWNJ collapsed to space, diacritics/tatweel stripped). Non-Persian characters are preserved in `/verify` (`strip_non_persian_names=False`).
-- **`card_type` & `challenge_token`:** Optional form fields; empty or whitespace-only values are treated as `null` (`None`).
+- **`card_type`:** Optional form field; empty or whitespace-only values are treated as `null` (`None`).
 
 ---
 
@@ -207,7 +196,7 @@ Process liveness probe (no auth, no rate limit).
   ```
 
 #### `GET /health/ready`
-Model & verification service readiness probe (no auth, no rate limit). Use this for Kubernetes/Docker readiness checks (`Dockerfile` sets `start-period=60s` while ONNX/EasyOCR/MediaPipe models load).
+Model & verification service readiness probe (no auth, no rate limit). Use this for Kubernetes/Docker readiness checks (`Dockerfile` sets `start-period=60s` while ONNX/EasyOCR models load).
 
 - **200 OK:**
   ```json
@@ -349,63 +338,11 @@ Detects and quality-checks a user's selfie image, extracts the portrait from the
 
 ---
 
-### 5.4 Issue Active Liveness Challenge
-
-`POST /api/v1/national-id/liveness/challenge`
-
-Issues an unpredictable, short-lived, single-use signed JWT `challenge_token` and randomized facial action instructions in English and Persian. Returns HTTP `400` (`LIVENESS_DISABLED`) when `LIVENESS_ENABLED=false`.
-
-#### Request
-- **Headers:** `X-API-Key` or `Authorization: Bearer ...`
-- **Query Parameter:**
-  - `num_actions` *(integer, optional, default `2`, range `1..4`)*: Number of random actions to issue. Out-of-range values return HTTP `422`.
-
-#### Response (`200 OK` — `ChallengeResponse`)
-
-| Field | Type | Description |
-|---|---|---|
-| `challenge_token` | `string` | HS256-signed JWT containing nonce `jti`, `challenges`, `iat`, `exp`. Default TTL: `120s`. |
-| `challenges` | `array<ChallengeAction>` | Action codes (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`). |
-| `challenges_fa` | `array<string>` | Persian action labels corresponding 1:1 with `challenges`. |
-| `expires_at` | `datetime` | UTC ISO-8601 expiration timestamp. |
-| `instructions_en` | `array<string>` | Human-readable English instructions. |
-| `instructions_fa` | `array<string>` | Human-readable Persian instructions. |
-
-#### Challenge Action Catalog
-
-| Action Enum | `challenges_fa` | `instructions_en` | `instructions_fa` |
-|---|---|---|---|
-| `blink` | پلک زدن | Blink both eyes naturally once. | یک بار به‌طور طبیعی پلک بزنید. |
-| `turn_left` | چرخش سر به چپ | Slowly turn your head to the left. | سر خود را به آرامی به سمت چپ بچرخانید. |
-| `turn_right` | چرخش سر به راست | Slowly turn your head to the right. | سر خود را به آرامی به سمت راست بچرخانید. |
-| `look_up` | نگاه به بالا | Slightly tilt your head upward. | سر خود را کمی به سمت بالا بگیرید. |
-| `look_down` | نگاه به پایین | Slightly tilt your head downward. | سر خود را کمی به سمت پایین بگیرید. |
-
-#### Example Response
-```json
-{
-  "challenge_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
-  "challenges": ["blink", "turn_left"],
-  "challenges_fa": ["پلک زدن", "چرخش سر به چپ"],
-  "expires_at": "2026-12-08T00:02:00Z",
-  "instructions_en": [
-    "Blink both eyes naturally once.",
-    "Slowly turn your head to the left."
-  ],
-  "instructions_fa": [
-    "یک بار به‌طور طبیعی پلک بزنید.",
-    "سر خود را به آرامی به سمت چپ بچرخانید."
-  ]
-}
-```
-
----
-
-### 5.5 Verify Face Video & Liveness
+### 5.4 Verify Face Video & Liveness
 
 `POST /api/v1/national-id/verify-video`
 
-Runs multi-frame face tracking, passive anti-spoofing (`MiniFASNetV2` + `MiniFASNetV1SE`), temporal & screen-moiré forensics, optional active challenge verification (MediaPipe `FaceLandmarker`), and face matching against the National ID card portrait.
+Runs multi-frame face tracking, passive anti-spoofing (`MiniFASNetV2` + `MiniFASNetV1SE`), temporal & screen-moiré forensics, and face matching against the National ID card portrait directly from the uploaded video.
 
 #### Request
 - **Content-Type:** `multipart/form-data`
@@ -413,7 +350,6 @@ Runs multi-frame face tracking, passive anti-spoofing (`MiniFASNetV2` + `MiniFAS
 - **Form Fields:**
   - `face_video` *(file, required)*: MP4, MOV, or WebM video (`1.5s–15.0s`, `<= 30 MB`, `>= 160×160`).
   - `national_card_image` *(file, required)*: JPEG or PNG National ID card image.
-  - `challenge_token` *(string, optional)*: Token from `/liveness/challenge`. **Required** if server sets `LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`.
 
 #### Response (`200 OK` — `VerifyVideoResponse`)
 
@@ -425,8 +361,7 @@ Runs multi-frame face tracking, passive anti-spoofing (`MiniFASNetV2` + `MiniFAS
 | `threshold` | `float` | Configured `FACE_VERIFY_THRESHOLD` (`0.36`). |
 | `liveness_enabled` | `boolean` | Whether server-side liveness detection (`LIVENESS_ENABLED`) was enabled for this request. |
 | `liveness_score` | `float` | Passive liveness score if `liveness_passed=true`, capped at `min(passive_liveness_score, 0.35)` if any liveness check failed, or `0.0` when `LIVENESS_ENABLED=false`. |
-| `liveness_passed` | `boolean` | `true` only when `LIVENESS_ENABLED=true` and passive, temporal, embedding-consistency, tracking, and (if applicable) active challenge checks all pass. |
-| `challenge_verified` | `boolean \| null` | `true`/`false` if `challenge_token` was supplied; `null` if no challenge token was used. |
+| `liveness_passed` | `boolean` | `true` only when `LIVENESS_ENABLED=true` and passive, temporal, embedding-consistency, and tracking checks all pass. |
 | `spoof_signals` | `SpoofSignals` | Detailed anti-spoof diagnostics (see below). |
 | `video_quality` | `VideoQualityMetrics` | `duration_seconds`, `fps`, `width`, `height`, `sampled_frames`, `valid_face_frames`, `mean_blur_laplacian_var`. |
 | `status` | `enum` | `VERIFIED`, `NOT_MATCHED`, `LIVENESS_FAILED`, `FACE_NOT_DETECTED`, `VIDEO_QUALITY_INSUFFICIENT`, `MULTIPLE_FACES_DETECTED`, or `INCONCLUSIVE`. |
@@ -450,9 +385,9 @@ Runs multi-frame face tracking, passive anti-spoofing (`MiniFASNetV2` + `MiniFAS
   "verified": true,
   "match_score": 0.4593,
   "threshold": 0.36,
+  "liveness_enabled": true,
   "liveness_score": 0.9996,
   "liveness_passed": true,
-  "challenge_verified": true,
   "spoof_signals": {
     "static_frame_detected": false,
     "passive_spoof_detected": false,
@@ -480,7 +415,7 @@ Runs multi-frame face tracking, passive anti-spoofing (`MiniFASNetV2` + `MiniFAS
 
 ---
 
-### 5.6 Complete Identity Verification
+### 5.5 Complete Identity Verification
 
 `POST /api/v1/national-id/verify`
 
@@ -501,7 +436,6 @@ Executes the consolidated KYC check in a single stateless call: validates caller
 | `father_name` | `string` (form) | **Yes** | Citizen's father's name. |
 | `birth_date` | `string` (form) | **Yes** | Jalali birth date (`YYYY/MM/DD`, `YYYY-MM-DD`, or `YYYYMMDD`, Persian or ASCII digits). |
 | `card_type` | `string` (form) | No | `new_smart`, `old_paper`, or `unknown`. If omitted/blank, classified visually from the card image. |
-| `challenge_token` | `string` (form) | Conditional | Token from `/liveness/challenge`. Required if `LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`. |
 
 > **Note:** Omitting any required file or text form field returns HTTP `422 Unprocessable Entity` from FastAPI validation.
 
@@ -589,7 +523,7 @@ Executes the consolidated KYC check in a single stateless call: validates caller
 ### Suggested Downstream Business Routing
 
 - **`VERIFIED`:** Auto-approve KYC step.
-- **`REJECTED`:** Reject verification attempt; inspect `errors[].code` to decide whether to allow retry (e.g., `CHALLENGE_EXPIRED`, `ACTIVE_CHALLENGE_FAILED`, `INVALID_NATIONAL_ID`) or flag fraud/spoofing (e.g., `PASSIVE_LIVENESS_FAILED`, `SCREEN_REPLAY_SUSPECTED`, `FACE_MISMATCH`).
+- **`REJECTED`:** Reject verification attempt; inspect `errors[].code` to decide whether to allow retry (e.g., `INVALID_NATIONAL_ID`) or flag fraud/spoofing (e.g., `PASSIVE_LIVENESS_FAILED`, `SCREEN_REPLAY_SUSPECTED`, `FACE_MISMATCH`).
 - **`MANUAL_REVIEW`:** Route captured assets to human compliance review or prompt the user to re-capture clearer media if the error code is a quality/detection issue (`LOW_QUALITY_*`, `VIDEO_QUALITY_INSUFFICIENT`, `FACE_NOT_DETECTED`).
 
 ---
@@ -608,10 +542,10 @@ All `VerificationError` responses share a uniform bilingual JSON format:
   "field": null
 }
 ```
-> Note: On top-level HTTP exceptions raised during upload reading or auth, `field` may be `null` (the affected field name is embedded in `message_en` / `message_fa`). Inside `200 OK` `errors[]` lists, `field` is populated when applicable (e.g. `"national_id"`, `"face_image"`, `"face_video"`, `"challenge_token"`).
+> Note: On top-level HTTP exceptions raised during upload reading or auth, `field` may be `null` (the affected field name is embedded in `message_en` / `message_fa`). Inside `200 OK` `errors[]` lists, `field` is populated when applicable (e.g. `"national_id"`, `"face_image"`, `"face_video"`).
 
 #### Request Schema Validation Errors (`422 Unprocessable Entity`)
-Missing required multipart fields or invalid query/enum parameters (e.g., `num_actions=10` or `card_type=invalid`) return FastAPI's standard validation payload:
+Missing required multipart fields or invalid query/enum parameters (e.g., `card_type=invalid`) return FastAPI's standard validation payload:
 ```json
 {
   "detail": [
@@ -646,7 +580,6 @@ Missing required multipart fields or invalid query/enum parameters (e.g., `num_a
 | `MALFORMED_VIDEO` | `400` | Video container/stream cannot be opened, has unsupported codec, invalid FPS/frame count, or `< 160 × 160` px. |
 | `VIDEO_TOO_SHORT` | `400` | Video duration is under `MIN_VIDEO_DURATION_SECONDS` (`1.5s`). |
 | `VIDEO_TOO_LONG` | `400` | Video duration exceeds `MAX_VIDEO_DURATION_SECONDS` (`15.0s`). |
-| `LIVENESS_DISABLED` | `400` | Returned by `/liveness/challenge` when `LIVENESS_ENABLED=false`. |
 | `VIDEO_TOO_FEW_FRAMES` | `200` | Fewer than 4 frames could be decoded from the video. |
 
 #### Card OCR & Field Validation (`errors[]` in `200 OK`)
@@ -672,13 +605,9 @@ Missing required multipart fields or invalid query/enum parameters (e.g., `num_a
 | `FACE_MATCH_INCONCLUSIVE` | Selfie similarity is in the manual-review band (`[0.28, 0.36)`). |
 | `FACE_MISMATCH` | Selfie similarity is below `FACE_REVIEW_THRESHOLD` (`< 0.28`). |
 
-#### Video Liveness & Challenges (`errors[]` in `200 OK`)
+#### Video Liveness (`errors[]` in `200 OK`)
 | Code | Meaning |
 |---|---|
-| `CHALLENGE_TOKEN_REQUIRED` | Server policy (`LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`) requires `challenge_token`. |
-| `CHALLENGE_EXPIRED` | `challenge_token` passed `CHALLENGE_TTL_SECONDS` (`120s`). |
-| `CHALLENGE_REPLAYED` | `challenge_token` nonce (`jti`) was already used in a previous request. |
-| `CHALLENGE_INVALID` | Invalid signature, malformed claims, or unsupported challenge action. |
 | `VIDEO_QUALITY_INSUFFICIENT` | Video face size, blur, or brightness failed quality thresholds. |
 | `STATIC_IMAGE_DETECTED` | Video lacks natural temporal pixel/landmark motion. |
 | `PLANAR_SPOOF_SUSPECTED` | Bounding box translates rigidly in 2D without 3D perspective change. |
@@ -686,7 +615,6 @@ Missing required multipart fields or invalid query/enum parameters (e.g., `num_a
 | `PASSIVE_LIVENESS_FAILED` | `MiniFASNet` passive anti-spoof score `< LIVENESS_PASSIVE_THRESHOLD` (`0.55`). |
 | `FACE_TRACKING_INCONSISTENT` | Intra-video face embeddings vary too much (possible face swap/cut). |
 | `TRACKING_INCONCLUSIVE` | Face tracking continuity ratio `< VIDEO_MIN_TRACK_CONSISTENCY` (`0.75`). |
-| `ACTIVE_CHALLENGE_FAILED` | One or more requested actions were not detected in the video. Sub-reasons embedded in `message_en`/`message_fa`: `ACTIVE_LIVENESS_MODEL_UNAVAILABLE`, `INSUFFICIENT_LANDMARK_FRAMES`, `CHALLENGE_BLINK_NOT_DETECTED`, `CHALLENGE_TURN_LEFT_NOT_DETECTED`, `CHALLENGE_TURN_RIGHT_NOT_DETECTED`, `CHALLENGE_LOOK_UP_NOT_DETECTED`, `CHALLENGE_LOOK_DOWN_NOT_DETECTED`. |
 | `VIDEO_FACE_MATCH_INCONCLUSIVE` | Video face similarity is in `[0.28, 0.36)`. |
 | `VIDEO_FACE_MISMATCH` | Video face similarity is `< 0.28`. |
 
@@ -709,11 +637,7 @@ curl -s -X POST "${BASE_URL}/api/v1/national-id/extract" \
   -H "X-Request-ID: demo-extract-001" \
   -F "national_card_image=@example_national_cards/nationalCard1.jpg"
 
-# 3. Issue active liveness challenge (2 random actions)
-curl -s -X POST "${BASE_URL}/api/v1/national-id/liveness/challenge?num_actions=2" \
-  -H "X-API-Key: ${API_KEY}"
-
-# 4. Complete KYC verification
+# 3. Complete KYC verification
 curl -s -X POST "${BASE_URL}/api/v1/national-id/verify" \
   -H "X-API-Key: ${API_KEY}" \
   -H "X-Request-ID: demo-verify-001" \
@@ -725,8 +649,7 @@ curl -s -X POST "${BASE_URL}/api/v1/national-id/verify" \
   -F "last_name=ترکی" \
   -F "father_name=جواد" \
   -F "birth_date=1378/07/21" \
-  -F "card_type=new_smart" \
-  -F "challenge_token=<TOKEN_FROM_STEP_3>"
+  -F "card_type=new_smart"
 ```
 
 ### 8.2 Python Backend Client (`httpx`)
@@ -785,13 +708,6 @@ class NationalIdClient:
                 files={"national_card_image": (card_path.name, f, "image/jpeg")},
             )
 
-    def issue_challenge(self, num_actions: int = 2) -> dict:
-        return self._request_with_retry(
-            "POST",
-            f"/api/v1/national-id/liveness/challenge?num_actions={num_actions}",
-            headers=self._auth_headers(),
-        )
-
     def verify_complete(
         self,
         *,
@@ -799,7 +715,6 @@ class NationalIdClient:
         selfie_path: Path,
         video_path: Path,
         ocr_fields: dict[str, str],
-        challenge_token: str | None = None,
         request_id: str | None = None,
     ) -> dict:
         data = {
@@ -811,8 +726,6 @@ class NationalIdClient:
         }
         if ocr_fields.get("card_type"):
             data["card_type"] = ocr_fields["card_type"]
-        if challenge_token:
-            data["challenge_token"] = challenge_token
 
         with (
             card_path.open("rb") as card_f,
@@ -854,7 +767,6 @@ interface VerifyParams {
   fatherName: string;
   birthDate: string;
   cardType?: "new_smart" | "old_paper" | "unknown";
-  challengeToken?: string;
 }
 
 function fileBlob(filePath: string, mimeType: string): Blob {
@@ -874,7 +786,6 @@ export async function verifyCompleteIdentity(params: VerifyParams) {
   form.append("father_name", params.fatherName);
   form.append("birth_date", params.birthDate);
   if (params.cardType) form.append("card_type", params.cardType);
-  if (params.challengeToken) form.append("challenge_token", params.challengeToken);
 
   const headers: Record<string, string> = {
     "X-API-Key": params.apiKey,
@@ -910,7 +821,6 @@ The service strictly enforces **CPU-only inference** (`ENABLE_GPU=false`, `ONNX_
 | Endpoint | Observed / Estimated Low-Core CPU Latency | Recommended Client / Reverse-Proxy Timeout |
 |---|---|---|
 | `GET /health/*` | `< 10ms` (lightweight state/JSON response) | `5s` |
-| `POST /liveness/challenge` | `< 10ms` (JWT signing only) | `10s` |
 | `POST /verify-face` | `~1.0–1.5s` (observed in `MODEL_EVALUATION.md`) | `15–30s` |
 | `POST /verify-video` | `~5.49s` (observed on 6s / 24-frame sample in `MODEL_EVALUATION.md`) | `30–60s` |
 | `POST /verify` | `~7s` estimated (combines face + video pipelines; skips EasyOCR) | `45–60s` |
@@ -925,11 +835,7 @@ The service strictly enforces **CPU-only inference** (`ENABLE_GPU=false`, `ONNX_
 | `APP_ENV` | `development` | Set to `production` in prod; disables `/docs` and `/redoc` and enforces production debug safeguards. |
 | `API_KEYS` | `dev-local-api-key-change-me` | Comma-separated API keys for `X-API-Key` auth. Rotate with strong random secrets in production. |
 | `JWT_SECRET_KEY` | `""` | HS256 secret for `Authorization: Bearer` tokens. Must be non-empty in production if using Bearer auth. |
-| `CHALLENGE_SIGNING_KEY` | `dev-challenge-secret-change-me` | Secret for signing active liveness `challenge_token`s. Must be shared across replicas. |
-| `CHALLENGE_TTL_SECONDS` | `120` | Validity window for active liveness challenge tokens. |
-| `LIVENESS_ENABLED` | `true` | Set `false` to disable passive, temporal, and active liveness checks (skips loading liveness models, returns `400 LIVENESS_DISABLED` on `/liveness/challenge`, and makes `face_video` optional on `/verify`). |
-| `LIVENESS_REQUIRE_ACTIVE_CHALLENGE` | `false` | Set `true` to reject `/verify-video` and `/verify` requests that omit `challenge_token`. |
-| `LIVENESS_ACTIVE_MIRRORED_VIDEO` | `false` | Set `true` if client front-camera video streams are horizontally mirrored. |
+| `LIVENESS_ENABLED` | `true` | Set `false` to disable passive and temporal liveness checks (skips loading liveness models and makes `face_video` optional on `/verify`). |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `60` / `60` | Sliding-window rate limit per credential. Set `RATE_LIMIT_REQUESTS=0` to delegate rate limiting to an upstream gateway. |
 | `MAX_IMAGE_BYTES` / `MAX_VIDEO_BYTES` | `10485760` / `31457280` | Upload size caps (10 MB images, 30 MB video). |
 | `FACE_VERIFY_THRESHOLD` / `FACE_REVIEW_THRESHOLD` | `0.36` / `0.28` | Cosine similarity thresholds separating `VERIFIED`, `INCONCLUSIVE`, and `NOT_MATCHED`. |

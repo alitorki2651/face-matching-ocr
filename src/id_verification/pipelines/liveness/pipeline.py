@@ -1,4 +1,4 @@
-"""End-to-end video face verification and multi-layer liveness detection pipeline."""
+"""End-to-end video face verification, passive anti-spoofing, and temporal liveness pipeline."""
 
 from __future__ import annotations
 
@@ -8,9 +8,7 @@ import cv2
 import numpy as np
 
 from id_verification.config import Settings
-from id_verification.core.exceptions import ChallengeError
-from id_verification.core.messages import build_error_detail, get_challenge_failure_fa
-from id_verification.core.security import ChallengeTokenManager
+from id_verification.core.messages import build_error_detail
 from id_verification.core.storage import ValidatedVideoMetadata
 from id_verification.pipelines.face.detector import (
     DetectedFace,
@@ -19,7 +17,6 @@ from id_verification.pipelines.face.detector import (
 )
 from id_verification.pipelines.face.embedder import AuraFaceEmbedder, cosine_similarity
 from id_verification.pipelines.face.verifier import CardPortraitEmbedding
-from id_verification.pipelines.liveness.active import MediaPipeActiveLivenessVerifier
 from id_verification.pipelines.liveness.passive import PassiveAntiSpoofEnsemble
 from id_verification.pipelines.liveness.temporal import analyze_temporal_forensics
 from id_verification.pipelines.liveness.tracker import (
@@ -56,7 +53,7 @@ def sample_video_frames(video_path: Path, target_frames: int) -> list[np.ndarray
 
 
 class VideoVerificationPipeline:
-    """Verify video face identity against card portrait with passive, temporal, and active liveness."""
+    """Verify video face identity against card portrait with passive and temporal liveness."""
 
     def __init__(
         self,
@@ -64,8 +61,6 @@ class VideoVerificationPipeline:
         face_detector: YuNetFaceDetector,
         face_embedder: AuraFaceEmbedder,
         passive_antispoof: PassiveAntiSpoofEnsemble | None,
-        active_verifier: MediaPipeActiveLivenessVerifier | None,
-        challenge_manager: ChallengeTokenManager,
     ) -> None:
         if settings.liveness_enabled and passive_antispoof is None:
             raise ValueError("passive_antispoof is required when liveness_enabled is True.")
@@ -73,8 +68,6 @@ class VideoVerificationPipeline:
         self._detector = face_detector
         self._embedder = face_embedder
         self._passive = passive_antispoof
-        self._active = active_verifier
-        self._challenge_mgr = challenge_manager
 
     def _failure_response(
         self,
@@ -85,7 +78,6 @@ class VideoVerificationPipeline:
         errors: list[ErrorDetail],
         match_score: float = 0.0,
         liveness_score: float = 0.0,
-        challenge_verified: bool | None = None,
         spoof_signals: SpoofSignals | None = None,
         video_quality: VideoQualityMetrics | None = None,
     ) -> VerifyVideoResponse:
@@ -97,7 +89,6 @@ class VideoVerificationPipeline:
             liveness_enabled=self._settings.liveness_enabled,
             liveness_score=round(liveness_score, 4),
             liveness_passed=False,
-            challenge_verified=challenge_verified,
             spoof_signals=spoof_signals or SpoofSignals(),
             video_quality=video_quality or VideoQualityMetrics(),
             status=status,
@@ -114,8 +105,7 @@ class VideoVerificationPipeline:
         mean_intra_sim: float,
         tracking_ok: bool,
         track_consistency_ratio: float,
-        challenge_actions: list | None,
-    ) -> tuple[bool, float, bool | None, SpoofSignals, list[ErrorDetail]]:
+    ) -> tuple[bool, float, SpoofSignals, list[ErrorDetail]]:
         if self._passive is None:
             raise RuntimeError("Passive anti-spoof ensemble must be initialized when liveness is enabled.")
 
@@ -129,18 +119,6 @@ class VideoVerificationPipeline:
         passive_score = float(np.mean(passive_scores)) if passive_scores else 0.0
         passive_spoof_detected = passive_score < self._settings.liveness_passive_threshold
 
-        # Active challenge verification if requested
-        challenge_verified: bool | None = None
-        challenge_failures: list[str] = []
-        if challenge_actions is not None:
-            if self._active is None:
-                challenge_verified = False
-                challenge_failures = ["ACTIVE_LIVENESS_MODEL_UNAVAILABLE"]
-            else:
-                challenge_verified, challenge_failures = self._active.verify_challenges(
-                    frames, challenge_actions
-                )
-
         spoof_signals = SpoofSignals(
             static_frame_detected=temporal.static_frame_detected,
             passive_spoof_detected=passive_spoof_detected,
@@ -153,7 +131,7 @@ class VideoVerificationPipeline:
             tracking_consistency_ratio=track_consistency_ratio,
         )
 
-        # Combine liveness checks strictly (must pass temporal, passive, tracking, AND active if present)
+        # Combine passive, temporal, and tracking liveness checks strictly
         liveness_failed_reasons: list[ErrorDetail] = []
         for triggered, template_key in (
             (temporal.static_frame_detected, "STATIC_IMAGE_DETECTED"),
@@ -171,21 +149,11 @@ class VideoVerificationPipeline:
                     consistency=mean_intra_sim,
                 )
             )
-        if challenge_verified is False:
-            failures_fa = [get_challenge_failure_fa(code) for code in challenge_failures]
-            liveness_failed_reasons.append(
-                build_error_detail(
-                    "ACTIVE_CHALLENGE_FAILED",
-                    field="face_video",
-                    failures_en=", ".join(challenge_failures),
-                    failures_fa="، ".join(failures_fa),
-                )
-            )
 
         liveness_passed = len(liveness_failed_reasons) == 0
-        # Penalize reported liveness_score when temporal/active checks fail while keeping passive_liveness_score separate
+        # Penalize reported liveness_score when temporal checks fail while keeping passive_liveness_score separate
         liveness_score = passive_score if liveness_passed else min(passive_score, 0.35)
-        return liveness_passed, liveness_score, challenge_verified, spoof_signals, liveness_failed_reasons
+        return liveness_passed, liveness_score, spoof_signals, liveness_failed_reasons
 
     def verify_video(
         self,
@@ -193,39 +161,10 @@ class VideoVerificationPipeline:
         metadata: ValidatedVideoMetadata,
         portrait: CardPortraitEmbedding | None,
         request_id: str,
-        challenge_token: str | None = None,
     ) -> VerifyVideoResponse:
         threshold = self._settings.face_verify_threshold
         review_threshold = self._settings.face_review_threshold
         liveness_enabled = self._settings.liveness_enabled
-
-        # Validate active challenge token upfront if liveness is enabled and required/supplied
-        challenge_actions = None
-        if liveness_enabled:
-            if self._settings.liveness_require_active_challenge and not challenge_token:
-                return self._failure_response(
-                    request_id=request_id,
-                    threshold=threshold,
-                    status=VideoVerificationStatus.LIVENESS_FAILED,
-                    errors=[build_error_detail("CHALLENGE_TOKEN_REQUIRED", field="challenge_token")],
-                )
-            if challenge_token:
-                try:
-                    challenge_actions = self._challenge_mgr.consume(challenge_token)
-                except ChallengeError as exc:
-                    return self._failure_response(
-                        request_id=request_id,
-                        threshold=threshold,
-                        status=VideoVerificationStatus.LIVENESS_FAILED,
-                        errors=[
-                            ErrorDetail(
-                                code=exc.code,
-                                field="challenge_token",
-                                message_en=exc.message_en,
-                                message_fa=exc.message_fa,
-                            )
-                        ],
-                    )
 
         if portrait is None:
             return self._failure_response(
@@ -352,7 +291,6 @@ class VideoVerificationPipeline:
             (
                 liveness_passed,
                 liveness_score,
-                challenge_verified,
                 spoof_signals,
                 liveness_failed_reasons,
             ) = self._evaluate_liveness(
@@ -363,7 +301,6 @@ class VideoVerificationPipeline:
                 mean_intra_sim=mean_intra_sim,
                 tracking_ok=tracking_ok,
                 track_consistency_ratio=track_summary.consistency_ratio,
-                challenge_actions=challenge_actions,
             )
             if not liveness_passed:
                 return self._failure_response(
@@ -371,7 +308,6 @@ class VideoVerificationPipeline:
                     threshold=threshold,
                     match_score=match_score,
                     liveness_score=liveness_score,
-                    challenge_verified=challenge_verified,
                     spoof_signals=spoof_signals,
                     video_quality=video_quality,
                     status=VideoVerificationStatus.LIVENESS_FAILED,
@@ -380,7 +316,6 @@ class VideoVerificationPipeline:
         else:
             liveness_passed = False
             liveness_score = 0.0
-            challenge_verified = None
             spoof_signals = SpoofSignals(
                 tracking_consistent=tracking_ok,
                 tracking_consistency_ratio=track_summary.consistency_ratio,
@@ -401,7 +336,6 @@ class VideoVerificationPipeline:
                 threshold=threshold,
                 match_score=match_score,
                 liveness_score=liveness_score,
-                challenge_verified=challenge_verified,
                 spoof_signals=spoof_signals,
                 video_quality=video_quality,
                 status=VideoVerificationStatus.INCONCLUSIVE,
@@ -429,7 +363,6 @@ class VideoVerificationPipeline:
             liveness_enabled=liveness_enabled,
             liveness_score=round(liveness_score, 4),
             liveness_passed=liveness_passed,
-            challenge_verified=challenge_verified,
             spoof_signals=spoof_signals,
             video_quality=video_quality,
             status=status,

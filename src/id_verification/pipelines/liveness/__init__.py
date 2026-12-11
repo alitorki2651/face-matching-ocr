@@ -1,1 +1,1 @@
-"""Video face verification, passive anti-spoofing, and active liveness pipelines."""
+"""Video face verification, passive anti-spoofing, and temporal forensics pipelines."""

@@ -13,13 +13,11 @@ from tests.conftest import write_mp4_bytes
 from id_verification.config import Settings
 from id_verification.core.messages import (
     BIRTH_DATE_REASONS_FA,
-    CHALLENGE_FAILURE_REASONS_FA,
     ERROR_CATALOG,
     FIELD_LABELS_FA,
     NATIONAL_ID_REASONS_FA,
     get_bilingual_error,
 )
-from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import ValidatedVideoMetadata
 from id_verification.pipelines.card.pipeline import build_validated_extract_response
 from id_verification.pipelines.face.detector import DetectedFace
@@ -57,8 +55,6 @@ def test_error_catalog_entries_all_render_english_and_persian() -> None:
         "confidence": 0.25,
         "threshold": 0.40,
         "consistency": 0.42,
-        "failures_en": "CHALLENGE_BLINK_NOT_DETECTED",
-        "failures_fa": "پلک زدن تشخیص داده نشد",
     }
 
     for key in ERROR_CATALOG:
@@ -72,7 +68,6 @@ def test_error_catalog_entries_all_render_english_and_persian() -> None:
         FIELD_LABELS_FA,
         NATIONAL_ID_REASONS_FA,
         BIRTH_DATE_REASONS_FA,
-        CHALLENGE_FAILURE_REASONS_FA,
     ):
         for label_key, fa_val in mapping.items():
             assert fa_val.strip()
@@ -124,11 +119,7 @@ def test_card_pipeline_errors_emit_en_and_fa() -> None:
 
 
 def test_face_and_video_pipelines_emit_en_and_fa_errors(tmp_path: Path) -> None:
-    cfg = Settings(
-        app_env="test",
-        challenge_signing_key="test-challenge-secret-key-32-bytes",
-        liveness_require_active_challenge=True,
-    )
+    cfg = Settings(app_env="test")
 
     class _StubDetector:
         def __init__(self, dets: list[DetectedFace]) -> None:
@@ -177,14 +168,11 @@ def test_face_and_video_pipelines_emit_en_and_fa_errors(tmp_path: Path) -> None:
     assert res_mismatch.errors[0].code == "FACE_MISMATCH"
     _assert_bilingual_error_detail(res_mismatch.errors[0])
 
-    chal_mgr = ChallengeTokenManager(cfg.challenge_signing_key)
     vid_pipe = VideoVerificationPipeline(
         settings=cfg,
         face_detector=_StubDetector([det]),
         face_embedder=_StubEmbedder(emb_b),
         passive_antispoof=_StubPassive(),
-        active_verifier=None,
-        challenge_manager=chal_mgr,
     )
     vid_path = tmp_path / "static.mp4"
     vid_bytes = write_mp4_bytes([textured.copy() for _ in range(12)], fps=12.0, out_path=vid_path)
@@ -198,12 +186,8 @@ def test_face_and_video_pipelines_emit_en_and_fa_errors(tmp_path: Path) -> None:
         height=160,
     )
 
-    res_missing_chal = vid_pipe.verify_video(vid_path, meta, portrait, "v-no-chal", None)
-    assert res_missing_chal.errors[0].code == "CHALLENGE_TOKEN_REQUIRED"
-    _assert_bilingual_error_detail(res_missing_chal.errors[0])
-
-    issued = chal_mgr.issue(num_actions=1)
-    res_spoof = vid_pipe.verify_video(vid_path, meta, portrait, "v-spoof", issued.challenge_token)
+    res_spoof = vid_pipe.verify_video(vid_path, meta, portrait, "v-spoof")
     assert res_spoof.errors
+    assert {err.code for err in res_spoof.errors} >= {"STATIC_IMAGE_DETECTED", "PASSIVE_LIVENESS_FAILED"}
     for err in res_spoof.errors:
         _assert_bilingual_error_detail(err)

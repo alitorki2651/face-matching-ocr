@@ -2,7 +2,6 @@
 
 from id_verification.schemas.common import (
     CardType,
-    ChallengeAction,
     ErrorDetail,
     ExtractionStatus,
     FaceVerificationStatus,
@@ -18,7 +17,6 @@ from id_verification.schemas.ocr import (
 )
 from id_verification.schemas.verification import CompleteVerificationResponse
 from id_verification.schemas.video import (
-    ChallengeResponse,
     SpoofSignals,
     VerifyVideoResponse,
     VideoQualityMetrics,
@@ -26,8 +24,6 @@ from id_verification.schemas.video import (
 
 __all__ = [
     "CardType",
-    "ChallengeAction",
-    "ChallengeResponse",
     "CompleteVerificationResponse",
     "ErrorDetail",
     "ExtractResponse",

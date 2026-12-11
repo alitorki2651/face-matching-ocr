@@ -13,7 +13,6 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from id_verification.config import Settings  # noqa: E402
 from id_verification.core.runtime import enforce_cpu_runtime  # noqa: E402
-from id_verification.core.security import ChallengeTokenManager  # noqa: E402
 from id_verification.core.storage import TempStorageManager  # noqa: E402
 from id_verification.services.verification_service import (  # noqa: E402
     ServiceContainer,
@@ -28,8 +27,7 @@ def main() -> None:
         temp_dir=ROOT / ".runtime_tmp",
     )
     storage = TempStorageManager(cfg.temp_dir)
-    chal = ChallengeTokenManager(cfg.challenge_signing_key)
-    container = ServiceContainer.build(cfg, storage, chal)
+    container = ServiceContainer.build(cfg, storage)
     service = VerificationService(container)
 
     report: dict[str, object] = {"cards": [], "face_pairs": [], "videos": []}

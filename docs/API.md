@@ -39,30 +39,21 @@ All `/api/v1/national-id/*` endpoints require either:
 
 ---
 
-## 3. Issue Unpredictable Active Liveness Challenge
-`POST /api/v1/national-id/liveness/challenge?num_actions=2`
-
-- **Outputs:** Single-use signed `challenge_token`, randomized `challenges` (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`), Persian action labels `challenges_fa`, `expires_at`, English `instructions_en`, and Persian `instructions_fa`.
-- **Note:** Returns HTTP `400` (`LIVENESS_DISABLED`) when `LIVENESS_ENABLED=false`.
-
----
-
-## 4. Verify Face Video & Liveness
+## 3. Verify Face Video & Liveness
 `POST /api/v1/national-id/verify-video` (`multipart/form-data`)
 
 - **Inputs:**
   - `face_video` (file, MP4/MOV/WebM, required)
   - `national_card_image` (file, JPEG/PNG, required)
-  - `challenge_token` (string, optional unless `LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`)
 - **Outputs:**
-  - `verified`, `match_score`, `threshold`, `liveness_enabled`, `liveness_score`, `liveness_passed`, `challenge_verified`
+  - `verified`, `match_score`, `threshold`, `liveness_enabled`, `liveness_score`, `liveness_passed`
   - `spoof_signals` (`static_frame_detected`, `passive_spoof_detected`, `screen_replay_suspected`, `planar_2d_motion_suspected`, `tracking_consistent`, `multiple_faces_detected`)
   - `status`: `VERIFIED | NOT_MATCHED | LIVENESS_FAILED | FACE_NOT_DETECTED | VIDEO_QUALITY_INSUFFICIENT | MULTIPLE_FACES_DETECTED | INCONCLUSIVE`
-  - When `LIVENESS_ENABLED=false`, video face matching still runs while passive, temporal, and active challenge checks are skipped (`liveness_enabled=false`, `liveness_passed=false`, `liveness_score=0.0`).
+  - When `LIVENESS_ENABLED=false`, video face matching still runs while passive and temporal liveness checks are skipped (`liveness_enabled=false`, `liveness_passed=false`, `liveness_score=0.0`).
 
 ---
 
-## 5. Complete Identity Verification
+## 4. Complete Identity Verification
 `POST /api/v1/national-id/verify` (`multipart/form-data`)
 
 - **Inputs:**
@@ -75,7 +66,6 @@ All `/api/v1/national-id/*` endpoints require either:
   - `father_name` (form field, required)
   - `birth_date` (form field, required — normalized & validated as Jalali date)
   - `card_type` (form field, optional — `new_smart | old_paper | unknown`)
-  - `challenge_token` (form field, optional unless `LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`)
 - **Outputs:** Consolidated `ocr` (validated from request data), `face_verification`, `video_verification`, `overall_status` (`VERIFIED | REJECTED | MANUAL_REVIEW`), `verified`, `manual_review_required`, `errors` (`{ code, message_en, message_fa, field }`).
 
 ---
@@ -95,6 +85,6 @@ All domain HTTP exceptions (`400`, `401`, `413`, `415`, `429`) and `errors[]` en
 
 ---
 
-## 6. Health Probes
+## 5. Health Probes
 - `GET /health/live` — Process liveness
 - `GET /health/ready` — Model & service readiness

@@ -22,7 +22,6 @@ services:
       DEBUG: ${DEBUG:-true} # true | false (ignored when APP_ENV=production)
       LOG_LEVEL: ${LOG_LEVEL:-INFO} # DEBUG | INFO | WARNING | ERROR | CRITICAL
       LIVENESS_ENABLED: ${LIVENESS_ENABLED:-false} # true | false (false skips liveness models/checks and makes face_video optional on /verify)
-      LIVENESS_REQUIRE_ACTIVE_CHALLENGE: ${LIVENESS_REQUIRE_ACTIVE_CHALLENGE:-false} # true | false (ignored if LIVENESS_ENABLED=false; true requires challenge_token)
       TEMP_DIR: /tmp/id_verification_tmp
       MODEL_DIR: /app/models
       EASYOCR_MODEL_DIR: /app/models/easyocr
@@ -33,6 +32,5 @@ services:
       ROCR_VISIBLE_DEVICES: ""
       OPENCV_OPENCL_DEVICE: disabled
       API_KEYS: ${API_KEYS:-prod-api-key-change-me}
-      CHALLENGE_SIGNING_KEY: ${CHALLENGE_SIGNING_KEY:-change-challenge-signing-secret}
     tmpfs:
       - /tmp/id_verification_tmp:size=512m,mode=0700,uid=1000,gid=1000

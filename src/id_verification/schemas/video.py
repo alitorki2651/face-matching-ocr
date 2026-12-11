@@ -2,20 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from pydantic import BaseModel, Field
 
-from id_verification.schemas.common import ChallengeAction, ErrorDetail, VideoVerificationStatus
-
-
-class ChallengeResponse(BaseModel):
-    challenge_token: str
-    challenges: list[ChallengeAction]
-    challenges_fa: list[str]
-    expires_at: datetime
-    instructions_en: list[str]
-    instructions_fa: list[str]
+from id_verification.schemas.common import ErrorDetail, VideoVerificationStatus
 
 
 class SpoofSignals(BaseModel):
@@ -48,7 +37,6 @@ class VerifyVideoResponse(BaseModel):
     liveness_enabled: bool = True
     liveness_score: float = Field(default=0.0, ge=0.0, le=1.0)
     liveness_passed: bool = False
-    challenge_verified: bool | None = None
     spoof_signals: SpoofSignals = Field(default_factory=SpoofSignals)
     video_quality: VideoQualityMetrics = Field(default_factory=VideoQualityMetrics)
     status: VideoVerificationStatus

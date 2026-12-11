@@ -123,21 +123,3 @@ class RateLimitExceededError(VerificationError):
             details={"retry_after_seconds": retry_after_seconds},
         )
 
-
-class ChallengeError(VerificationError):
-    """Raised when an active liveness challenge token is invalid, expired, or reused."""
-
-    def __init__(self, code: str, message_en: str, message_fa: str) -> None:
-        super().__init__(
-            code=code,
-            message_en=message_en,
-            message_fa=message_fa,
-            status_code=400,
-        )
-
-    @classmethod
-    def from_template(cls, template_key: str, **kwargs: Any) -> ChallengeError:
-        """Build a ChallengeError from a bilingual message catalog entry."""
-        code, message_en, message_fa = get_bilingual_error(template_key, **kwargs)
-        return cls(code=code, message_en=message_en, message_fa=message_fa)
-

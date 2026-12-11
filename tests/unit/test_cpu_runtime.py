@@ -7,7 +7,6 @@ from pathlib import Path
 
 import cv2
 import pytest
-from mediapipe.tasks import python as mp_python
 from scripts.run_api import build_launch_spec
 
 from id_verification.config import Settings
@@ -19,7 +18,6 @@ from id_verification.core.runtime import (
 from id_verification.pipelines.card.ocr_engine import PersianOcrEngine
 from id_verification.pipelines.face.detector import YuNetFaceDetector
 from id_verification.pipelines.face.embedder import AuraFaceEmbedder
-from id_verification.pipelines.liveness.active import MediaPipeActiveLivenessVerifier
 from id_verification.pipelines.liveness.passive import PassiveAntiSpoofEnsemble
 
 
@@ -113,45 +111,14 @@ def test_yunet_detector_passes_explicit_cpu_backend_and_target(
     assert captured_args[7] == cv2.dnn.DNN_TARGET_CPU
 
 
-def test_mediapipe_active_verifier_passes_cpu_delegate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_task = tmp_path / "face_landmarker.task"
-    fake_task.write_bytes(b"stub")
-    captured_base_opts: dict[str, object] = {}
-
-    orig_base_options = mp_python.BaseOptions
-
-    def _fake_base_options(*, model_asset_path: str, delegate=None):
-        captured_base_opts["model_asset_path"] = model_asset_path
-        captured_base_opts["delegate"] = delegate
-        return orig_base_options(model_asset_path=model_asset_path, delegate=delegate)
-
-    _fake_base_options.Delegate = orig_base_options.Delegate
-
-    monkeypatch.setattr(
-        "id_verification.pipelines.liveness.active.mp_python.BaseOptions",
-        _fake_base_options,
-    )
-    monkeypatch.setattr(
-        "id_verification.pipelines.liveness.active.mp_vision.FaceLandmarker.create_from_options",
-        lambda _opts: type("_FakeLandmarker", (), {"close": lambda self: None})(),
-    )
-
-    verifier = MediaPipeActiveLivenessVerifier(fake_task)
-    assert captured_base_opts["delegate"] == orig_base_options.Delegate.CPU
-    verifier.close()
-
-
 def test_real_models_bind_to_cpu_only(project_root: Path) -> None:
     model_dir = project_root / "models"
     glint_path = model_dir / "auraface" / "glintr100.onnx"
     v2_path = model_dir / "MiniFASNetV2.onnx"
     v1se_path = model_dir / "MiniFASNetV1SE.onnx"
     yunet_path = model_dir / "face_detection_yunet_2023mar.onnx"
-    landmarker_path = model_dir / "face_landmarker.task"
 
-    if not all(p.exists() for p in (glint_path, v2_path, v1se_path, yunet_path, landmarker_path)):
+    if not all(p.exists() for p in (glint_path, v2_path, v1se_path, yunet_path)):
         pytest.skip("Offline models not downloaded in ./models.")
 
     embedder = AuraFaceEmbedder(glint_path, providers=["CUDAExecutionProvider", "AzureExecutionProvider"])
@@ -166,6 +133,3 @@ def test_real_models_bind_to_cpu_only(project_root: Path) -> None:
 
     detector = YuNetFaceDetector(yunet_path)
     assert detector._detector is not None
-
-    active = MediaPipeActiveLivenessVerifier(landmarker_path)
-    active.close()

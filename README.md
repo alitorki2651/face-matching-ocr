@@ -19,11 +19,10 @@ Production-ready, 100% offline-capable REST microservice for extracting Persian 
 - **Face Video Verification & Liveness Detection**
   - Multi-frame face tracking & embedding stability checks (`tracker.py`).
   - **Passive anti-spoofing:** `MiniFASNetV2` + `MiniFASNetV1SE` ONNX multi-scale ensemble (`passive.py`).
-  - **Temporal & replay forensics:** Static still-image detection, 2D planar motion detection, and FFT screen moiré checks (`temporal.py`).
-  - **Optional active challenge tokens:** Unpredictable single-use challenge sequences (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`) verified via MediaPipe `FaceLandmarker` EAR & 3D `solvePnP` head pose (`active.py`).
+  - **Temporal & replay forensics:** Static still-image detection, 2D planar motion detection, and FFT screen moiré checks (`temporal.py`) directly from the submitted video (no challenge tokens or expiration window).
   - Stateless synchronous request execution accepting OCR data directly in `/verify` requests without running OCR twice.
 - **Security & Privacy**
-  - Magic-byte content inspection (rejects disguised/malformed uploads), decompression-bomb guards, UUID-isolated `0700` temp storage with immediate deletion, API key / Bearer JWT authentication, in-memory sliding-window rate limiting, single-use in-memory challenge nonce replay protection, and PII/biometric-redacted JSON audit logging.
+  - Magic-byte content inspection (rejects disguised/malformed uploads), decompression-bomb guards, UUID-isolated `0700` temp storage with immediate deletion, API key / Bearer JWT authentication, in-memory sliding-window rate limiting, and PII/biometric-redacted JSON audit logging.
 
 ---
 
@@ -71,7 +70,7 @@ Interactive OpenAPI docs (disabled automatically when `APP_ENV=production`) are 
 ## Docker Compose Deployment
 
 ```bash
-# Production mode (port 9090; set APP_ENV=production, LIVENESS_ENABLED=true, and strong API_KEYS / CHALLENGE_SIGNING_KEY in env or .env)
+# Production mode (port 9090; set APP_ENV=production, LIVENESS_ENABLED=true, and strong API_KEYS in env or .env)
 docker compose up --build -d
 
 # Development/debug mode with liveness disabled (enables /docs and auto-fills x-api-key, authorization, x-request-id)

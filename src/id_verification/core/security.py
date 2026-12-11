@@ -1,77 +1,15 @@
-"""Security primitives: API key/JWT authentication and single-use challenge tokens."""
+"""Security primitives: API key and Bearer JWT authentication helpers."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import secrets
-import threading
-import time
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import jwt
 
 from id_verification.config import Settings
-from id_verification.core.exceptions import AuthenticationError, ChallengeError
-from id_verification.schemas.common import ChallengeAction
-
-_CHALLENGE_INSTRUCTIONS_EN: dict[ChallengeAction, str] = {
-    ChallengeAction.BLINK: "Blink both eyes naturally once.",
-    ChallengeAction.TURN_LEFT: "Slowly turn your head to the left.",
-    ChallengeAction.TURN_RIGHT: "Slowly turn your head to the right.",
-    ChallengeAction.LOOK_UP: "Slightly tilt your head upward.",
-    ChallengeAction.LOOK_DOWN: "Slightly tilt your head downward.",
-}
-
-_CHALLENGE_LABELS_FA: dict[ChallengeAction, str] = {
-    ChallengeAction.BLINK: "پلک زدن",
-    ChallengeAction.TURN_LEFT: "چرخش سر به چپ",
-    ChallengeAction.TURN_RIGHT: "چرخش سر به راست",
-    ChallengeAction.LOOK_UP: "نگاه به بالا",
-    ChallengeAction.LOOK_DOWN: "نگاه به پایین",
-}
-
-_CHALLENGE_INSTRUCTIONS_FA: dict[ChallengeAction, str] = {
-    ChallengeAction.BLINK: "یک بار به‌طور طبیعی پلک بزنید.",
-    ChallengeAction.TURN_LEFT: "سر خود را به آرامی به سمت چپ بچرخانید.",
-    ChallengeAction.TURN_RIGHT: "سر خود را به آرامی به سمت راست بچرخانید.",
-    ChallengeAction.LOOK_UP: "سر خود را کمی به سمت بالا بگیرید.",
-    ChallengeAction.LOOK_DOWN: "سر خود را کمی به سمت پایین بگیرید.",
-}
-
-
-@dataclass(frozen=True)
-class IssuedChallenge:
-    """Issued active liveness challenge payload with English and Persian values."""
-
-    challenge_token: str
-    challenges: list[ChallengeAction]
-    challenges_fa: list[str]
-    expires_at: datetime
-    instructions_en: list[str]
-    instructions_fa: list[str]
-    nonce: str
-
-
-class ChallengeReplayGuard:
-    """Thread-safe in-memory single-use nonce store with TTL eviction."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._used_nonces: dict[str, float] = {}
-
-    def mark_used(self, nonce: str, ttl_seconds: int) -> None:
-        """Atomically ensure a challenge nonce cannot be replayed before expiry."""
-        now = time.monotonic()
-        with self._lock:
-            expired = [k for k, expires_at in self._used_nonces.items() if expires_at <= now]
-            for k in expired:
-                del self._used_nonces[k]
-
-            if nonce in self._used_nonces:
-                raise ChallengeError.from_template("CHALLENGE_REPLAYED")
-            self._used_nonces[nonce] = now + max(1, ttl_seconds)
+from id_verification.core.exceptions import AuthenticationError
 
 
 def verify_api_credentials(
@@ -122,65 +60,3 @@ def create_debug_bearer_token(
         "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
     }
     return jwt.encode(payload, settings.effective_jwt_secret_key, algorithm=settings.jwt_algorithm)
-
-
-class ChallengeTokenManager:
-    """Issues and verifies unpredictable single-use active liveness challenge tokens."""
-
-    def __init__(self, signing_key: str, ttl_seconds: int = 120) -> None:
-        self._signing_key = signing_key
-        self._ttl_seconds = ttl_seconds
-        self._rng = secrets.SystemRandom()
-        self._replay_guard = ChallengeReplayGuard()
-
-    def issue(self, num_actions: int = 2) -> IssuedChallenge:
-        pool = list(ChallengeAction)
-        count = max(1, min(num_actions, len(pool)))
-        actions = self._rng.sample(pool, k=count)
-        # Ensure at least one non-blink geometric/pose movement when count >= 2
-        if count >= 2 and all(a == ChallengeAction.BLINK for a in actions):
-            actions[-1] = ChallengeAction.TURN_LEFT
-
-        now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(seconds=self._ttl_seconds)
-        nonce = secrets.token_urlsafe(16)
-        payload = {
-            "jti": nonce,
-            "challenges": [a.value for a in actions],
-            "iat": int(now.timestamp()),
-            "exp": int(expires_at.timestamp()),
-        }
-        token = jwt.encode(payload, self._signing_key, algorithm="HS256")
-        return IssuedChallenge(
-            challenge_token=token,
-            challenges=actions,
-            challenges_fa=[_CHALLENGE_LABELS_FA[a] for a in actions],
-            expires_at=expires_at,
-            instructions_en=[_CHALLENGE_INSTRUCTIONS_EN[a] for a in actions],
-            instructions_fa=[_CHALLENGE_INSTRUCTIONS_FA[a] for a in actions],
-            nonce=nonce,
-        )
-
-    def verify(self, token: str) -> tuple[str, list[ChallengeAction]]:
-        try:
-            claims = jwt.decode(token, self._signing_key, algorithms=["HS256"])
-        except jwt.ExpiredSignatureError as exc:
-            raise ChallengeError.from_template("CHALLENGE_EXPIRED") from exc
-        except jwt.PyJWTError as exc:
-            raise ChallengeError.from_template("CHALLENGE_INVALID_TOKEN") from exc
-
-        nonce = str(claims.get("jti", ""))
-        raw_actions = claims.get("challenges", [])
-        if not nonce or not isinstance(raw_actions, list) or not raw_actions:
-            raise ChallengeError.from_template("CHALLENGE_MALFORMED_TOKEN")
-        try:
-            actions = [ChallengeAction(item) for item in raw_actions]
-        except ValueError as exc:
-            raise ChallengeError.from_template("CHALLENGE_UNSUPPORTED_ACTION") from exc
-        return nonce, actions
-
-    def consume(self, token: str) -> list[ChallengeAction]:
-        """Verify token signature/expiry and enforce single-use replay protection in memory."""
-        nonce, actions = self.verify(token)
-        self._replay_guard.mark_used(nonce, self._ttl_seconds)
-        return actions

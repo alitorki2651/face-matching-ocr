@@ -10,7 +10,6 @@ import pytest
 from tests.conftest import encode_jpeg, write_mp4_bytes
 
 from id_verification.config import Settings
-from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import TempStorageManager
 from id_verification.schemas.common import (
     ExtractionStatus,
@@ -37,8 +36,7 @@ def degraded_service(project_root: Path, tmp_path_factory: pytest.TempPathFactor
         temp_dir=tmp_path_factory.mktemp("degraded_tmp"),
     )
     storage = TempStorageManager(cfg.temp_dir)
-    chal = ChallengeTokenManager(cfg.challenge_signing_key)
-    container = ServiceContainer.build(cfg, storage, chal)
+    container = ServiceContainer.build(cfg, storage)
     return VerificationService(container)
 
 

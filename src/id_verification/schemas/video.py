@@ -45,6 +45,7 @@ class VerifyVideoResponse(BaseModel):
     verified: bool
     match_score: float = Field(default=0.0, ge=0.0, le=1.0)
     threshold: float = Field(ge=0.0, le=1.0)
+    liveness_enabled: bool = True
     liveness_score: float = Field(default=0.0, ge=0.0, le=1.0)
     liveness_passed: bool = False
     challenge_verified: bool | None = None

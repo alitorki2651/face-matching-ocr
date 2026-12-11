@@ -122,6 +122,11 @@ ERROR_CATALOG: dict[str, BilingualTemplate] = {
         en="Active liveness challenge token is required by server policy.",
         fa="ارسال توکن چالش زنده بودن فعال طبق سیاست سرور الزامی است.",
     ),
+    "LIVENESS_DISABLED": BilingualTemplate(
+        code="LIVENESS_DISABLED",
+        en="Liveness detection is disabled in server configuration.",
+        fa="تشخیص زنده بودن در پیکربندی سرور غیرفعال است.",
+    ),
     # Upload & media validation
     "FILE_TOO_LARGE_UPLOAD": BilingualTemplate(
         code="FILE_TOO_LARGE",

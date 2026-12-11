@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     face_min_size_px: int = 64
     face_min_laplacian_var: float = 35.0
     card_portrait_min_size_px: int = 42
+    liveness_enabled: bool = True
     liveness_passive_threshold: float = 0.55
     liveness_min_temporal_motion: float = 0.0025
     liveness_require_active_challenge: bool = False

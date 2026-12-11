@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-import numpy as np
+from pathlib import Path
 
+import numpy as np
+import pytest
+from tests.conftest import write_mp4_bytes
+
+from id_verification.config import Settings
+from id_verification.core.security import ChallengeTokenManager
+from id_verification.core.storage import ValidatedVideoMetadata
 from id_verification.pipelines.face.detector import DetectedFace
+from id_verification.pipelines.face.verifier import CardPortraitEmbedding, FaceQualityMetrics
 from id_verification.pipelines.liveness.active import (
     _LEFT_EYE_IDX,
     _POSE_LANDMARK_IDS,
@@ -13,6 +21,7 @@ from id_verification.pipelines.liveness.active import (
     estimate_head_pose_angles,
     verify_action_trajectories,
 )
+from id_verification.pipelines.liveness.pipeline import VideoVerificationPipeline
 from id_verification.pipelines.liveness.temporal import analyze_temporal_forensics
 from id_verification.schemas.common import (
     CardType,
@@ -270,4 +279,134 @@ def test_overall_decision_never_auto_approves_failures() -> None:
         False,
         False,
     )
+
+    # Missing video cannot auto-approve when liveness is enabled
+    assert _compute_overall_decision(good_ocr, good_face, None, liveness_enabled=True) == (
+        OverallVerificationStatus.MANUAL_REVIEW,
+        False,
+        True,
+    )
+
+    # When liveness is disabled, omitted video or matched video without liveness passes
+    assert _compute_overall_decision(good_ocr, good_face, None, liveness_enabled=False) == (
+        OverallVerificationStatus.VERIFIED,
+        True,
+        False,
+    )
+    disabled_liveness_video = good_video.model_copy(
+        update={"liveness_enabled": False, "liveness_passed": False, "liveness_score": 0.0}
+    )
+    assert _compute_overall_decision(
+        good_ocr, good_face, disabled_liveness_video, liveness_enabled=False
+    ) == (OverallVerificationStatus.VERIFIED, True, False)
+
+    mismatched_video = disabled_liveness_video.model_copy(
+        update={"verified": False, "status": VideoVerificationStatus.NOT_MATCHED}
+    )
+    assert _compute_overall_decision(
+        good_ocr, good_face, mismatched_video, liveness_enabled=False
+    ) == (OverallVerificationStatus.REJECTED, False, False)
+
+
+def test_settings_liveness_enabled_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LIVENESS_ENABLED", "false")
+    cfg = Settings(_env_file=None, app_env="test")
+    assert cfg.liveness_enabled is False
+
+
+def test_video_pipeline_skips_liveness_when_disabled(tmp_path: Path) -> None:
+    class _StubDetector:
+        def __init__(self, dets: list[DetectedFace]) -> None:
+            self._dets = dets
+
+        def detect(self, _img: np.ndarray, score_threshold: float | None = None) -> list[DetectedFace]:
+            return list(self._dets)
+
+    class _SeqEmbedder:
+        def __init__(self, vectors: list[np.ndarray]) -> None:
+            self._vectors = vectors
+            self._idx = 0
+
+        def embed_aligned(self, _aligned: np.ndarray) -> np.ndarray:
+            vec = self._vectors[self._idx % len(self._vectors)]
+            self._idx += 1
+            return vec
+
+    pts = np.array([[40, 40], [80, 40], [60, 65], [45, 90], [75, 90]], dtype=np.float32)
+    det = DetectedFace(x=10, y=10, width=100, height=110, score=0.95, landmarks_5pt=pts)
+    rng = np.random.default_rng(7)
+    textured = rng.integers(50, 200, size=(160, 160, 3), dtype=np.uint8)
+
+    emb_a = np.zeros(512, dtype=np.float32)
+    emb_a[0] = 1.0
+    portrait = CardPortraitEmbedding(
+        embedding=emb_a,
+        quality=FaceQualityMetrics(face_detected=True, face_count=1),
+        upright_card_bgr=textured,
+    )
+
+    vid_path = tmp_path / "static.mp4"
+    vid_bytes = write_mp4_bytes([textured.copy() for _ in range(12)], fps=12.0, out_path=vid_path)
+    meta = ValidatedVideoMetadata(
+        mime_type="video/mp4",
+        size_bytes=len(vid_bytes),
+        duration_seconds=2.0,
+        fps=12.0,
+        frame_count=12,
+        width=160,
+        height=160,
+    )
+
+    enabled_cfg = Settings(_env_file=None, app_env="test", liveness_enabled=True)
+    with pytest.raises(ValueError, match="passive_antispoof"):
+        VideoVerificationPipeline(
+            settings=enabled_cfg,
+            face_detector=_StubDetector([det]),
+            face_embedder=_SeqEmbedder([emb_a]),
+            passive_antispoof=None,
+            active_verifier=None,
+            challenge_manager=ChallengeTokenManager(enabled_cfg.challenge_signing_key),
+        )
+
+    disabled_cfg = Settings(
+        _env_file=None,
+        app_env="test",
+        liveness_enabled=False,
+        liveness_require_active_challenge=True,
+    )
+    pipe = VideoVerificationPipeline(
+        settings=disabled_cfg,
+        face_detector=_StubDetector([det]),
+        face_embedder=_SeqEmbedder([emb_a]),
+        passive_antispoof=None,
+        active_verifier=None,
+        challenge_manager=ChallengeTokenManager(disabled_cfg.challenge_signing_key),
+    )
+
+    # Static video and ignored challenge_token still match face cleanly without LIVENESS_FAILED
+    res = pipe.verify_video(vid_path, meta, portrait, "vid-disabled", challenge_token="ignored")
+    assert res.verified is True
+    assert res.status == VideoVerificationStatus.VERIFIED
+    assert res.liveness_enabled is False
+    assert res.liveness_passed is False
+    assert res.liveness_score == 0.0
+    assert res.challenge_verified is None
+    assert res.spoof_signals.static_frame_detected is False
+    assert res.spoof_signals.passive_spoof_detected is False
+    assert res.errors == []
+
+    # Inconsistent intra-video embeddings degrade to INCONCLUSIVE instead of LIVENESS_FAILED
+    inconsistent_pipe = VideoVerificationPipeline(
+        settings=disabled_cfg,
+        face_detector=_StubDetector([det]),
+        face_embedder=_SeqEmbedder([emb_a, -emb_a]),
+        passive_antispoof=None,
+        active_verifier=None,
+        challenge_manager=ChallengeTokenManager(disabled_cfg.challenge_signing_key),
+    )
+    res_inc = inconsistent_pipe.verify_video(vid_path, meta, portrait, "vid-disabled-inc")
+    assert res_inc.verified is False
+    assert res_inc.status == VideoVerificationStatus.INCONCLUSIVE
+    assert res_inc.liveness_enabled is False
+    assert res_inc.errors[0].code == "FACE_TRACKING_INCONSISTENT"
 

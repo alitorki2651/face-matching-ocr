@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from id_verification.config import Settings
+from id_verification.core.exceptions import VerificationError
 from id_verification.core.logging import get_logger
 from id_verification.core.runtime import enforce_cpu_runtime
 from id_verification.core.security import ChallengeTokenManager
@@ -72,10 +73,14 @@ class ServiceContainer:
             enable_gpu=settings.enable_gpu,
             use_tesseract_crosscheck=settings.ocr_use_tesseract_crosscheck,
         )
-        passive_antispoof = PassiveAntiSpoofEnsemble(
-            model_v2_path=model_dir / "MiniFASNetV2.onnx",
-            model_v1se_path=model_dir / "MiniFASNetV1SE.onnx",
-            providers=providers,
+        passive_antispoof = (
+            PassiveAntiSpoofEnsemble(
+                model_v2_path=model_dir / "MiniFASNetV2.onnx",
+                model_v1se_path=model_dir / "MiniFASNetV1SE.onnx",
+                providers=providers,
+            )
+            if settings.liveness_enabled
+            else None
         )
         landmarker_path = model_dir / "face_landmarker.task"
         active_verifier = (
@@ -83,7 +88,7 @@ class ServiceContainer:
                 landmarker_path,
                 mirrored_video=settings.liveness_active_mirrored_video,
             )
-            if landmarker_path.exists()
+            if settings.liveness_enabled and landmarker_path.exists()
             else None
         )
 
@@ -154,6 +159,8 @@ class VerificationService:
         return resp
 
     def issue_liveness_challenge(self, num_actions: int = 2) -> ChallengeResponse:
+        if not self._c.settings.liveness_enabled:
+            raise VerificationError.from_template("LIVENESS_DISABLED", status_code=400)
         issued = self._c.challenge_manager.issue(num_actions=num_actions)
         return ChallengeResponse(
             challenge_token=issued.challenge_token,
@@ -185,6 +192,7 @@ class VerificationService:
             request_id=request_id,
             verified=resp.verified,
             match_score=resp.match_score,
+            liveness_enabled=resp.liveness_enabled,
             liveness_score=resp.liveness_score,
             liveness_passed=resp.liveness_passed,
             status=resp.status.value,
@@ -195,7 +203,7 @@ class VerificationService:
         self,
         card_bytes: bytes,
         face_bytes: bytes,
-        video_bytes: bytes,
+        video_bytes: bytes | None,
         request_id: str,
         ocr_data: OcrDataInput,
         challenge_token: str | None = None,
@@ -229,22 +237,33 @@ class VerificationService:
         )
         face_resp = self._c.face_pipeline.verify_selfie(selfie_bgr, portrait, request_id=request_id)
 
-        with self._c.storage.managed_video_file(video_bytes, self._c.settings) as (video_path, meta):
-            video_resp = self._c.video_pipeline.verify_video(
-                video_path=video_path,
-                metadata=meta,
-                portrait=portrait,
-                request_id=request_id,
-                challenge_token=challenge_token,
-            )
+        liveness_enabled = self._c.settings.liveness_enabled
+        video_resp: VerifyVideoResponse | None = None
+        if video_bytes is not None:
+            with self._c.storage.managed_video_file(video_bytes, self._c.settings) as (
+                video_path,
+                meta,
+            ):
+                video_resp = self._c.video_pipeline.verify_video(
+                    video_path=video_path,
+                    metadata=meta,
+                    portrait=portrait,
+                    request_id=request_id,
+                    challenge_token=challenge_token,
+                )
+        elif liveness_enabled:
+            raise ValueError("video_bytes is required when liveness_enabled is True.")
 
         all_errors: list[ErrorDetail] = [
             *ocr_resp.errors,
             *face_resp.errors,
-            *video_resp.errors,
+            *(video_resp.errors if video_resp is not None else []),
         ]
         overall, verified, manual_review = _compute_overall_decision(
-            ocr_resp, face_resp, video_resp
+            ocr_resp,
+            face_resp,
+            video_resp,
+            liveness_enabled=liveness_enabled,
         )
         logger.info(
             "complete_verification_finished",
@@ -252,6 +271,8 @@ class VerificationService:
             overall_status=overall.value,
             verified=verified,
             manual_review_required=manual_review,
+            liveness_enabled=liveness_enabled,
+            video_included=video_resp is not None,
         )
         return CompleteVerificationResponse(
             request_id=request_id,
@@ -272,7 +293,9 @@ class VerificationService:
 def _compute_overall_decision(
     ocr: ExtractResponse,
     face: VerifyFaceResponse,
-    video: VerifyVideoResponse,
+    video: VerifyVideoResponse | None,
+    *,
+    liveness_enabled: bool = True,
 ) -> tuple[OverallVerificationStatus, bool, bool]:
     """Never auto-approve if OCR, checksum, portrait, face match, or liveness fails."""
     # Hard rejection conditions
@@ -280,14 +303,23 @@ def _compute_overall_decision(
         not ocr.national_id_valid
         or ocr.extraction_status == ExtractionStatus.FAILED
         or face.status == FaceVerificationStatus.NOT_MATCHED
-        or video.status
-        in (
-            VideoVerificationStatus.NOT_MATCHED,
-            VideoVerificationStatus.LIVENESS_FAILED,
-            VideoVerificationStatus.MULTIPLE_FACES_DETECTED,
+        or (
+            video is not None
+            and video.status
+            in (
+                VideoVerificationStatus.NOT_MATCHED,
+                VideoVerificationStatus.LIVENESS_FAILED,
+                VideoVerificationStatus.MULTIPLE_FACES_DETECTED,
+            )
         )
     ):
         return OverallVerificationStatus.REJECTED, False, False
+
+    video_ok = (
+        (video is None or video.verified)
+        if not liveness_enabled
+        else (video is not None and video.verified and video.liveness_passed)
+    )
 
     # Verified only when ALL components succeed cleanly
     if (
@@ -295,8 +327,7 @@ def _compute_overall_decision(
         and ocr.national_id_valid
         and ocr.portrait_detected
         and face.verified
-        and video.verified
-        and video.liveness_passed
+        and video_ok
     ):
         return OverallVerificationStatus.VERIFIED, True, False
 

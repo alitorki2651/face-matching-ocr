@@ -32,7 +32,7 @@ def build_launch_spec(
     *,
     debug: bool,
     host: str = "0.0.0.0",
-    port: int = 8000,
+    port: int = 9090,
     reload: bool | None = None,
     app_env: str | None = None,
     log_level: str | None = None,
@@ -89,7 +89,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Enable debug mode (auto-fills Swagger x-api-key, authorization, x-request-id and enables reload).",
     )
     parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    parser.add_argument("--port", type=int, default=9090, help="Bind port (default: 9090)")
     parser.add_argument(
         "--reload",
         action=argparse.BooleanOptionalAction,

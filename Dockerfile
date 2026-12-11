@@ -1,4 +1,5 @@
-FROM python:3.10-slim AS base
+ARG BASE_IMAGE=mirror-docker.runflare.com/library/python:3.10-slim
+FROM ${BASE_IMAGE} AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -18,6 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-fas \
     ffmpeg \
     libgl1 \
+    libegl1 \
+    libgles2 \
     libglib2.0-0 \
     libsm6 \
     libxext6 \
@@ -48,10 +51,10 @@ RUN useradd --create-home --shell /bin/bash appuser && \
 
 USER appuser
 
-EXPOSE 8000
+EXPOSE 9090
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5)"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health/ready', timeout=5)"
 
-CMD ["uvicorn", "id_verification.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["uvicorn", "id_verification.main:app", "--host", "0.0.0.0", "--port", "9090", "--workers", "1"]
 

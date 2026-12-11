@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from pydantic import BeforeValidator
 
 from id_verification.api.dependencies import (
@@ -114,20 +115,40 @@ async def verify_complete_identity(
     settings: SettingsDep,
     national_card_image: Annotated[UploadFile, File(...)],
     face_image: Annotated[UploadFile, File(...)],
-    face_video: Annotated[UploadFile, File(...)],
     national_id: Annotated[str, Form(...)],
     first_name: Annotated[str, Form(...)],
     last_name: Annotated[str, Form(...)],
     father_name: Annotated[str, Form(...)],
     birth_date: Annotated[str, Form(...)],
+    face_video: Annotated[
+        UploadFile | None,
+        File(
+            description="MP4/MOV/WebM video (required when LIVENESS_ENABLED=true; optional when disabled)."
+        ),
+    ] = None,
     card_type: OptionalCardTypeForm = None,
     challenge_token: OptionalTextForm = None,
 ) -> CompleteVerificationResponse:
+    if face_video is None and settings.liveness_enabled:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "missing",
+                    "loc": ("body", "face_video"),
+                    "msg": "Field required",
+                    "input": None,
+                }
+            ]
+        )
     card_bytes = await read_upload_bounded(
         national_card_image, settings.max_image_bytes, "national_card_image"
     )
     face_bytes = await read_upload_bounded(face_image, settings.max_image_bytes, "face_image")
-    video_bytes = await read_upload_bounded(face_video, settings.max_video_bytes, "face_video")
+    video_bytes = (
+        await read_upload_bounded(face_video, settings.max_video_bytes, "face_video")
+        if face_video is not None
+        else None
+    )
     ocr_data = OcrDataInput(
         national_id=national_id,
         first_name=first_name,

@@ -22,6 +22,25 @@ class VerificationError(Exception):
     def __str__(self) -> str:
         return f"[{self.code}] {self.message_en}"
 
+    @classmethod
+    def from_template(
+        cls,
+        template_key: str,
+        *,
+        status_code: int = 400,
+        field: str | None = None,
+        **kwargs: Any,
+    ) -> VerificationError:
+        """Build a VerificationError from a bilingual message catalog entry."""
+        code, message_en, message_fa = get_bilingual_error(template_key, **kwargs)
+        return cls(
+            code=code,
+            message_en=message_en,
+            message_fa=message_fa,
+            status_code=status_code,
+            field=field,
+        )
+
 
 class InvalidFileError(VerificationError):
     """Raised when an uploaded file fails content, size, or container checks."""

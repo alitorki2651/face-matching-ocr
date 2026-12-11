@@ -1,5 +1,7 @@
 # REST API Reference
 
+> For end-to-end integration flows, authentication setup, media constraints, complete error catalog, and client code examples, see the [Application Integration Guide](INTEGRATION.md).
+
 All `/api/v1/national-id/*` endpoints require either:
 - `X-API-Key: <configured-api-key>`
 - `Authorization: Bearer <HS256-JWT>`
@@ -41,6 +43,7 @@ All `/api/v1/national-id/*` endpoints require either:
 `POST /api/v1/national-id/liveness/challenge?num_actions=2`
 
 - **Outputs:** Single-use signed `challenge_token`, randomized `challenges` (`blink`, `turn_left`, `turn_right`, `look_up`, `look_down`), Persian action labels `challenges_fa`, `expires_at`, English `instructions_en`, and Persian `instructions_fa`.
+- **Note:** Returns HTTP `400` (`LIVENESS_DISABLED`) when `LIVENESS_ENABLED=false`.
 
 ---
 
@@ -52,9 +55,10 @@ All `/api/v1/national-id/*` endpoints require either:
   - `national_card_image` (file, JPEG/PNG, required)
   - `challenge_token` (string, optional unless `LIVENESS_REQUIRE_ACTIVE_CHALLENGE=true`)
 - **Outputs:**
-  - `verified`, `match_score`, `threshold`, `liveness_score`, `liveness_passed`, `challenge_verified`
+  - `verified`, `match_score`, `threshold`, `liveness_enabled`, `liveness_score`, `liveness_passed`, `challenge_verified`
   - `spoof_signals` (`static_frame_detected`, `passive_spoof_detected`, `screen_replay_suspected`, `planar_2d_motion_suspected`, `tracking_consistent`, `multiple_faces_detected`)
   - `status`: `VERIFIED | NOT_MATCHED | LIVENESS_FAILED | FACE_NOT_DETECTED | VIDEO_QUALITY_INSUFFICIENT | MULTIPLE_FACES_DETECTED | INCONCLUSIVE`
+  - When `LIVENESS_ENABLED=false`, video face matching still runs while passive, temporal, and active challenge checks are skipped (`liveness_enabled=false`, `liveness_passed=false`, `liveness_score=0.0`).
 
 ---
 
@@ -64,7 +68,7 @@ All `/api/v1/national-id/*` endpoints require either:
 - **Inputs:**
   - `national_card_image` (file, JPEG/PNG, required — used for portrait matching)
   - `face_image` (file, JPEG/PNG, required)
-  - `face_video` (file, MP4/MOV/WebM, required)
+  - `face_video` (file, MP4/MOV/WebM, required when `LIVENESS_ENABLED=true`; optional when `LIVENESS_ENABLED=false`)
   - `national_id` (form field, required — normalized & validated via Mod-11 checksum)
   - `first_name` (form field, required)
   - `last_name` (form field, required)

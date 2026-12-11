@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from tests.conftest import encode_jpeg, write_mp4_bytes
 
 from id_verification.config import Settings
-from id_verification.core.exceptions import ChallengeError
+from id_verification.core.exceptions import ChallengeError, VerificationError
 from id_verification.core.security import ChallengeTokenManager
 from id_verification.main import create_app
 from id_verification.pipelines.card.pipeline import build_validated_extract_response
@@ -32,8 +32,9 @@ from id_verification.services.verification_service import _compute_overall_decis
 
 
 class _StubService:
-    def __init__(self, challenge_mgr: ChallengeTokenManager) -> None:
+    def __init__(self, challenge_mgr: ChallengeTokenManager, settings: Settings) -> None:
         self._chal = challenge_mgr
+        self._settings = settings
 
     def extract_national_id(self, card_bytes: bytes, request_id: str) -> ExtractResponse:
         return ExtractResponse(
@@ -75,6 +76,8 @@ class _StubService:
         )
 
     def issue_liveness_challenge(self, num_actions: int = 2) -> ChallengeResponse:
+        if not self._settings.liveness_enabled:
+            raise VerificationError.from_template("LIVENESS_DISABLED", status_code=400)
         issued = self._chal.issue(num_actions=num_actions)
         return ChallengeResponse(
             challenge_token=issued.challenge_token,
@@ -92,6 +95,19 @@ class _StubService:
         card_bytes: bytes,
         challenge_token: str | None = None,
     ) -> VerifyVideoResponse:
+        if not self._settings.liveness_enabled:
+            return VerifyVideoResponse(
+                request_id=request_id,
+                verified=True,
+                match_score=0.69,
+                threshold=0.40,
+                liveness_enabled=False,
+                liveness_score=0.0,
+                liveness_passed=False,
+                challenge_verified=None,
+                spoof_signals=SpoofSignals(tracking_consistent=True, tracking_consistency_ratio=1.0),
+                status=VideoVerificationStatus.VERIFIED,
+            )
         if challenge_token:
             try:
                 self._chal.consume(challenge_token)
@@ -126,7 +142,7 @@ class _StubService:
         self,
         card_bytes: bytes,
         face_bytes: bytes,
-        video_bytes: bytes,
+        video_bytes: bytes | None,
         request_id: str,
         ocr_data: OcrDataInput,
         challenge_token: str | None = None,
@@ -145,10 +161,19 @@ class _StubService:
             emit_unknown_card_error=False,
         )
         face = self.verify_face(face_bytes, request_id, card_bytes=card_bytes)
-        vid = self.verify_video(
-            video_bytes, request_id, card_bytes=card_bytes, challenge_token=challenge_token
+        vid = (
+            self.verify_video(
+                video_bytes, request_id, card_bytes=card_bytes, challenge_token=challenge_token
+            )
+            if video_bytes is not None
+            else None
         )
-        overall, verified, manual_review = _compute_overall_decision(ocr, face, vid)
+        overall, verified, manual_review = _compute_overall_decision(
+            ocr,
+            face,
+            vid,
+            liveness_enabled=self._settings.liveness_enabled,
+        )
         return CompleteVerificationResponse(
             request_id=request_id,
             overall_status=overall,
@@ -157,13 +182,13 @@ class _StubService:
             ocr=ocr,
             face_verification=face,
             video_verification=vid,
-            errors=[*ocr.errors, *face.errors, *vid.errors],
+            errors=[*ocr.errors, *face.errors, *(vid.errors if vid is not None else [])],
         )
 
 
 def _make_stub_client(test_settings: Settings) -> TestClient:
     chal = ChallengeTokenManager(test_settings.challenge_signing_key)
-    stub = _StubService(chal)
+    stub = _StubService(chal, test_settings)
     app = create_app(settings=test_settings, service_override=stub)
     return TestClient(app)
 
@@ -340,8 +365,103 @@ def test_stateless_extract_face_video_and_complete_verify_flow(test_settings: Se
         )
         assert r_verify_missing.status_code == 422
 
+        # Omitting face_video when liveness is enabled returns 422
+        r_verify_missing_video = client.post(
+            "/api/v1/national-id/verify",
+            headers=headers,
+            files={
+                "national_card_image": ("card.jpg", img_bytes, "image/jpeg"),
+                "face_image": ("selfie.jpg", img_bytes, "image/jpeg"),
+            },
+            data={
+                "national_id": "0499370899",
+                "first_name": "علی",
+                "last_name": "ترکی",
+                "father_name": "جواد",
+                "birth_date": "1378/07/21",
+            },
+        )
+        assert r_verify_missing_video.status_code == 422
+
         # Jobs route is removed
         assert client.get("/api/v1/national-id/jobs/any-id", headers=headers).status_code == 404
+
+
+def test_liveness_disabled_config_endpoints(test_settings: Settings) -> None:
+    disabled_cfg = test_settings.model_copy(update={"liveness_enabled": False})
+    img_bytes = encode_jpeg(np.full((128, 128, 3), 200, dtype=np.uint8))
+    frames = [np.full((200, 200, 3), i * 10 % 255, dtype=np.uint8) for i in range(24)]
+    vid_bytes = write_mp4_bytes(frames, fps=12.0)
+    headers = {"X-API-Key": "test-api-key"}
+
+    with _make_stub_client(disabled_cfg) as client:
+        r_chal = client.post("/api/v1/national-id/liveness/challenge", headers=headers)
+        assert r_chal.status_code == 400
+        chal_err = r_chal.json()
+        assert chal_err["code"] == "LIVENESS_DISABLED"
+        assert chal_err["message_en"].strip() and chal_err["message_fa"].strip()
+
+        r_vid = client.post(
+            "/api/v1/national-id/verify-video",
+            headers=headers,
+            files={
+                "face_video": ("vid.mp4", vid_bytes, "video/mp4"),
+                "national_card_image": ("card.jpg", img_bytes, "image/jpeg"),
+            },
+        )
+        assert r_vid.status_code == 200
+        vid_json = r_vid.json()
+        assert vid_json["verified"] is True
+        assert vid_json["status"] == "VERIFIED"
+        assert vid_json["liveness_enabled"] is False
+        assert vid_json["liveness_passed"] is False
+        assert vid_json["liveness_score"] == 0.0
+
+        # /verify succeeds without face_video when liveness is disabled
+        r_verify_no_video = client.post(
+            "/api/v1/national-id/verify",
+            headers=headers,
+            files={
+                "national_card_image": ("card.jpg", img_bytes, "image/jpeg"),
+                "face_image": ("selfie.jpg", img_bytes, "image/jpeg"),
+            },
+            data={
+                "national_id": "0499370899",
+                "first_name": "علی",
+                "last_name": "ترکی",
+                "father_name": "جواد",
+                "birth_date": "1378/07/21",
+            },
+        )
+        assert r_verify_no_video.status_code == 200
+        no_vid_json = r_verify_no_video.json()
+        assert no_vid_json["overall_status"] == "VERIFIED"
+        assert no_vid_json["verified"] is True
+        assert no_vid_json["video_verification"] is None
+
+        # /verify also works when face_video is provided with liveness disabled
+        r_verify_with_video = client.post(
+            "/api/v1/national-id/verify",
+            headers=headers,
+            files={
+                "national_card_image": ("card.jpg", img_bytes, "image/jpeg"),
+                "face_image": ("selfie.jpg", img_bytes, "image/jpeg"),
+                "face_video": ("vid.mp4", vid_bytes, "video/mp4"),
+            },
+            data={
+                "national_id": "0499370899",
+                "first_name": "علی",
+                "last_name": "ترکی",
+                "father_name": "جواد",
+                "birth_date": "1378/07/21",
+            },
+        )
+        assert r_verify_with_video.status_code == 200
+        with_vid_json = r_verify_with_video.json()
+        assert with_vid_json["overall_status"] == "VERIFIED"
+        assert with_vid_json["verified"] is True
+        assert with_vid_json["video_verification"]["liveness_enabled"] is False
+        assert with_vid_json["video_verification"]["verified"] is True
 
 
 def test_rate_limit_blocks_excess_requests(test_settings: Settings) -> None:
@@ -447,6 +567,9 @@ def test_non_debug_and_production_do_not_autofill_swagger_headers(test_settings:
 def test_runner_build_launch_spec_debug_and_no_debug() -> None:
     import pytest
     from scripts.run_api import build_launch_spec
+
+    default_cmd, _ = build_launch_spec(debug=False, base_env={})
+    assert "9090" in default_cmd
 
     debug_cmd, debug_env = build_launch_spec(debug=True, port=8010, base_env={})
     assert debug_env["DEBUG"] == "true"

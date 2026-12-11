@@ -64,16 +64,22 @@ cp .env.example .env
 
 VS Code / IDE launch configurations (`API Server (Debug)` and `API Server (Without Debug)`) are also available in `.vscode/launch.json`.
 
-Interactive OpenAPI docs (disabled automatically when `APP_ENV=production`) are available at `http://localhost:8000/docs`.
+Interactive OpenAPI docs (disabled automatically when `APP_ENV=production`) are available at `http://localhost:9090/docs`.
 
 ---
 
-## Docker Compose Deployment (Production)
+## Docker Compose Deployment
 
 ```bash
-# Set strong API_KEYS and CHALLENGE_SIGNING_KEY in environment or .env
+# Production mode (port 9090; set APP_ENV=production, LIVENESS_ENABLED=true, and strong API_KEYS / CHALLENGE_SIGNING_KEY in env or .env)
 docker compose up --build -d
+
+# Development/debug mode with liveness disabled (enables /docs and auto-fills x-api-key, authorization, x-request-id)
+# Overrides .env via shell environment; omit --build if source code has not changed
+APP_ENV=development DEBUG=true LIVENESS_ENABLED=false docker compose up --build
 ```
+
+> **Note:** Docker Compose expands `${VAR:-default}` in `docker-compose.yml` using `.env` before applying `:-default` fallbacks. Because `.env.example` sets `DEBUG=false` and `LIVENESS_ENABLED=true`, running bare `docker compose up` with a `.env` copied from `.env.example` will not auto-fill `x-api-key` and `authorization` in `/docs` unless you pass the variables inline above or set `APP_ENV=development` and `DEBUG=true` in `.env`.
 
 This runs:
 - `api`: Stateless FastAPI service with pre-baked offline CPU models (`PREFETCH_MODELS=true`) and `512m` `tmpfs` (`0700`) for temporary video processing
@@ -93,6 +99,7 @@ python scripts/evaluate_dataset.py
 ---
 
 ## Documentation
+- [Application Integration Guide](docs/INTEGRATION.md)
 - [Architecture & Pipeline Design](docs/ARCHITECTURE.md)
 - [REST API Reference](docs/API.md)
 - [Model Evaluation & Licensing Analysis](docs/MODEL_EVALUATION.md)

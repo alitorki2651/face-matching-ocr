@@ -9,6 +9,7 @@ import pytest
 from tests.conftest import write_mp4_bytes
 
 from id_verification.config import Settings
+from id_verification.core.exceptions import VerificationError
 from id_verification.core.security import ChallengeTokenManager
 from id_verification.core.storage import TempStorageManager
 from id_verification.schemas.common import (
@@ -161,4 +162,65 @@ def test_real_complete_verification_end_to_end(
     assert complete.ocr is not None and complete.ocr.national_id == "0850207533"
     assert complete.face_verification is not None and complete.face_verification.verified is True
     assert complete.video_verification is not None and complete.video_verification.liveness_passed is True
+
+
+def test_real_service_with_liveness_disabled_skips_models_and_checks(
+    project_root: Path, tmp_path: Path
+) -> None:
+    model_dir = project_root / "models"
+    if not (
+        (model_dir / "face_detection_yunet_2023mar.onnx").exists()
+        and (model_dir / "auraface" / "glintr100.onnx").exists()
+    ):
+        pytest.skip("Face models not downloaded in ./models.")
+
+    cfg = Settings(
+        _env_file=None,
+        app_env="test",
+        model_dir=model_dir,
+        temp_dir=tmp_path,
+        liveness_enabled=False,
+    )
+    storage = TempStorageManager(cfg.temp_dir)
+    chal = ChallengeTokenManager(cfg.challenge_signing_key)
+    container = ServiceContainer.build(cfg, storage, chal)
+    assert container.video_pipeline._passive is None
+    assert container.video_pipeline._active is None
+
+    service = VerificationService(container)
+    with pytest.raises(VerificationError) as exc_info:
+        service.issue_liveness_challenge()
+    assert exc_info.value.code == "LIVENESS_DISABLED"
+
+    smart_card = (project_root / "example_national_cards" / "nationalCard1.jpg").read_bytes()
+    selfie_1 = (project_root / "example_self_images" / "self1.jpg").read_bytes()
+    self1_bgr = cv2.imread(str(project_root / "example_self_images" / "self1.jpg"))
+    assert self1_bgr is not None
+    static_vid = write_mp4_bytes([self1_bgr.copy() for _ in range(24)], fps=12.0)
+
+    res_vid = service.verify_video(static_vid, request_id="vid-liveness-off", card_bytes=smart_card)
+    assert res_vid.verified is True
+    assert res_vid.status == VideoVerificationStatus.VERIFIED
+    assert res_vid.liveness_enabled is False
+    assert res_vid.liveness_passed is False
+    assert res_vid.liveness_score == 0.0
+
+    ocr_data = OcrDataInput(
+        national_id="0850207533",
+        first_name="علی",
+        last_name="ترکی",
+        father_name="جواد",
+        birth_date="1378/07/21",
+        card_type=CardType.NEW_SMART,
+    )
+    complete = service.verify_complete(
+        card_bytes=smart_card,
+        face_bytes=selfie_1,
+        video_bytes=None,
+        request_id="complete-liveness-off",
+        ocr_data=ocr_data,
+    )
+    assert complete.verified is True
+    assert complete.overall_status == OverallVerificationStatus.VERIFIED
+    assert complete.video_verification is None
 

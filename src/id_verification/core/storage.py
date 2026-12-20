@@ -171,10 +171,8 @@ class TempStorageManager:
         temp_path = self._base_dir / f"{uuid.uuid4().hex}{ext}"
         try:
             fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            try:
-                os.write(fd, raw_bytes)
-            finally:
-                os.close(fd)
+            with os.fdopen(fd, "wb") as tmp_file:
+                tmp_file.write(raw_bytes)
 
             metadata = self._probe_video(temp_path, mime, len(raw_bytes), settings)
             yield temp_path, metadata
@@ -191,17 +189,67 @@ class TempStorageManager:
             raise InvalidFileError.from_template("MALFORMED_VIDEO_CONTAINER", status_code=400)
         try:
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            raw_frame_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
             width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
             ok, first_frame = cap.read()
+
+            if not ok or first_frame is None or width < 160 or height < 160:
+                raise InvalidFileError.from_template("MALFORMED_VIDEO_STREAM", status_code=400)
+
+            valid_fps = 1.0 <= fps <= 240.0
+            valid_frame_count = 0 < raw_frame_count < 100_000
+            if valid_fps and valid_frame_count:
+                frame_count = int(raw_frame_count)
+                duration = frame_count / fps
+            else:
+                # Streaming WebM recordings (e.g. browser MediaRecorder) often omit
+                # duration metadata, causing OpenCV to report negative/zero frame counts
+                # or timebase FPS (e.g. 1000). Probe sequentially via grab() instead.
+                frame_count = 1
+                last_pts_ms = max(0.0, float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0))
+                max_probe_frames = int((fps if valid_fps else 60.0) * settings.max_video_duration_seconds) + 60
+                max_ms = settings.max_video_duration_seconds * 1000.0
+                while cap.grab():
+                    frame_count += 1
+                    pts_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+                    if pts_ms > last_pts_ms:
+                        last_pts_ms = pts_ms
+                    if last_pts_ms > max_ms:
+                        raise InvalidFileError.from_template(
+                            "VIDEO_TOO_LONG",
+                            status_code=400,
+                            duration=last_pts_ms / 1000.0,
+                            max_seconds=settings.max_video_duration_seconds,
+                        )
+                    if frame_count > max_probe_frames:
+                        est_duration = (
+                            last_pts_ms / 1000.0
+                            if last_pts_ms > 0.0
+                            else (frame_count / fps if valid_fps else 0.0)
+                        )
+                        if est_duration > settings.max_video_duration_seconds:
+                            raise InvalidFileError.from_template(
+                                "VIDEO_TOO_LONG",
+                                status_code=400,
+                                duration=est_duration,
+                                max_seconds=settings.max_video_duration_seconds,
+                            )
+                        raise InvalidFileError.from_template("MALFORMED_VIDEO_STREAM", status_code=400)
+
+                if last_pts_ms > 0.0 and frame_count > 1:
+                    duration = (last_pts_ms / 1000.0) * (frame_count / (frame_count - 1))
+                    if not valid_fps and duration > 0.0:
+                        fps = frame_count / duration
+                elif valid_fps:
+                    duration = frame_count / fps
+                else:
+                    raise InvalidFileError.from_template("MALFORMED_VIDEO_STREAM", status_code=400)
         finally:
             cap.release()
 
-        if not ok or first_frame is None or width < 160 or height < 160 or fps <= 0 or frame_count <= 0:
+        if fps <= 0 or frame_count <= 0:
             raise InvalidFileError.from_template("MALFORMED_VIDEO_STREAM", status_code=400)
-
-        duration = frame_count / fps
         if duration < settings.min_video_duration_seconds:
             raise InvalidFileError.from_template(
                 "VIDEO_TOO_SHORT",

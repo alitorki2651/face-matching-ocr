@@ -27,13 +27,29 @@ from id_verification.schemas.common import ErrorDetail, VideoVerificationStatus
 from id_verification.schemas.video import SpoofSignals, VerifyVideoResponse, VideoQualityMetrics
 
 
-def sample_video_frames(video_path: Path, target_frames: int) -> list[np.ndarray]:
+def sample_video_frames(
+    video_path: Path,
+    target_frames: int,
+    known_frame_count: int | None = None,
+) -> list[np.ndarray]:
     """Decode uniformly distributed frames from a validated video file."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return []
     try:
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        raw_total = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        if 0 < raw_total < 100_000:
+            total = int(raw_total)
+        elif known_frame_count is not None and known_frame_count > 0:
+            total = known_frame_count
+        else:
+            total = 0
+            while cap.grab():
+                total += 1
+            cap.release()
+            cap = cv2.VideoCapture(str(video_path))
+            if not cap.isOpened():
+                return []
         if total <= 0:
             return []
         count = min(target_frames, total)
@@ -176,7 +192,11 @@ class VideoVerificationPipeline:
                 ],
             )
 
-        frames = sample_video_frames(video_path, self._settings.video_sample_frames)
+        frames = sample_video_frames(
+            video_path,
+            self._settings.video_sample_frames,
+            known_frame_count=metadata.frame_count,
+        )
         if len(frames) < 4:
             return self._failure_response(
                 request_id=request_id,
@@ -189,23 +209,25 @@ class VideoVerificationPipeline:
         per_frame_dets = [self._detector.detect(f, score_threshold=0.60) for f in frames]
         tracked_faces, track_summary = track_primary_face_across_frames(per_frame_dets)
 
-        valid_pairs: list[tuple[np.ndarray, DetectedFace]] = [
-            (f, face) for f, face in zip(frames, tracked_faces, strict=True) if face is not None
-        ]
+        valid_pairs: list[tuple[np.ndarray, DetectedFace]] = []
         blur_scores: list[float] = []
         brightness_scores: list[float] = []
         face_widths: list[int] = []
-        for frame, face in valid_pairs:
+        for frame, face in zip(frames, tracked_faces, strict=True):
+            if face is None:
+                continue
             fh, fw = frame.shape[:2]
             crop = frame[
                 max(0, face.y) : min(fh, face.y + face.height),
                 max(0, face.x) : min(fw, face.x + face.width),
             ]
-            if crop.size > 0:
-                gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-                blur_scores.append(float(cv2.Laplacian(gray, cv2.CV_64F).var()))
-                brightness_scores.append(float(np.mean(gray)))
-                face_widths.append(face.width)
+            if crop.size == 0:
+                continue
+            valid_pairs.append((frame, face))
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            blur_scores.append(float(cv2.Laplacian(gray, cv2.CV_64F).var()))
+            brightness_scores.append(float(np.mean(gray)))
+            face_widths.append(face.width)
 
         mean_blur = float(np.mean(blur_scores)) if blur_scores else 0.0
         mean_bright = float(np.mean(brightness_scores)) if brightness_scores else 0.0
@@ -264,7 +286,7 @@ class VideoVerificationPipeline:
 
         # Sample up to 8 sharpest frames for face embeddings
         scored_pairs = sorted(
-            zip(valid_pairs, blur_scores, strict=False),
+            zip(valid_pairs, blur_scores, strict=True),
             key=lambda item: item[1],
             reverse=True,
         )[:8]

@@ -105,3 +105,55 @@ def test_magic_byte_validation_and_temp_video_deletion(test_settings: Settings) 
     assert v_exc.value.code == "VIDEO_TOO_SHORT"
     assert v_exc.value.message_en.strip()
     assert v_exc.value.message_fa.strip()
+
+
+def test_streaming_webm_without_duration_metadata_succeeds(test_settings: Settings) -> None:
+    import shutil
+    import subprocess
+
+    from id_verification.pipelines.liveness.pipeline import sample_video_frames
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+
+    def _make_streaming_webm(duration_s: float) -> bytes:
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc=size=320x240:rate=15:duration={duration_s}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=440:duration={duration_s}",
+                "-c:v",
+                "libvpx",
+                "-c:a",
+                "libopus",
+                "-f",
+                "webm",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+        )
+        return res.stdout
+
+    storage = TempStorageManager(Path(test_settings.temp_dir), ttl_seconds=60)
+    webm_bytes = _make_streaming_webm(2.5)
+    with storage.managed_video_file(webm_bytes, test_settings) as (path, meta):
+        assert meta.mime_type == "video/webm"
+        assert meta.frame_count > 30
+        assert 2.0 <= meta.duration_seconds <= 3.0
+        frames = sample_video_frames(path, target_frames=12, known_frame_count=meta.frame_count)
+        assert len(frames) == 12
+
+    long_cfg = test_settings.model_copy(update={"max_video_duration_seconds": 2.0})
+    with pytest.raises(InvalidFileError) as long_exc, storage.managed_video_file(webm_bytes, long_cfg):
+        pass
+    assert long_exc.value.code == "VIDEO_TOO_LONG"
